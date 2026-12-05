@@ -13,7 +13,7 @@ from pathlib import Path
 from theia.errors import AssistantError
 
 
-DURATION = re.compile(r"(\d{1,6}|[a-z]+)\s*(seconds?|minutes?|hours?)")
+DURATION = re.compile(r"(\d{1,6}|[a-z]+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)")
 CLOCK = re.compile(r"(\d{1,2})(?::(\d{2}))?\s*(a\.?\s*m\.?|p\.?\s*m\.?)?")
 NUMBERS = {
     word: number for number, word in enumerate(
@@ -21,6 +21,7 @@ NUMBERS = {
         "fifteen sixteen seventeen eighteen nineteen twenty".split()
     )
 }
+DURATION_WORDS = {**NUMBERS, "a": 1, "an": 1}
 
 
 @dataclass(frozen=True)
@@ -87,7 +88,7 @@ def duration_seconds(text):
     if match is None:
         return 0
     value, unit = match.groups()
-    amount = int(value) if value.isdigit() else NUMBERS.get(value, 0)
+    amount = int(value) if value.isdigit() else DURATION_WORDS.get(value, 0)
     seconds = amount * {"s": 1, "m": 60, "h": 3600}[unit[0]]
     return seconds if seconds <= 366 * 86400 else 0
 
@@ -116,10 +117,30 @@ def next_clock_time(text, now):
 SET_TIMER = re.compile(r"set (?:a )?timer(?: for (.+))?", re.IGNORECASE)
 REMIND = re.compile(r"remind me(?: (.+))?", re.IGNORECASE)
 WHEN = re.compile(r"(at|in) (.+?)(?: to (.{1,240}))?", re.IGNORECASE)
-INVERTED_WHEN = re.compile(r"to (.{1,240}?)\s+(at|in) (.+)", re.IGNORECASE)
+INVERTED_WHEN = re.compile(r"to (.{1,240})\s+(at|in)\s+(.+)", re.IGNORECASE)
 PERIOD = r"[ap]\.?\s*m\.?"
 NEW_QUESTION = re.compile(r"(?:what|when|where|how|why|who|can|could|is|are|tell|explain|resume|let['’]s continue)\b")
+EXPLICIT_COMMANDS = {
+    "clear chat", "clear conversation", "clear history", "reset conversation", "new chat",
+    "read my notes", "list notes", "show notes", "show my notes", "read notes",
+    "clear notes", "clear my notes", "delete notes", "delete all notes",
+    "delete last note", "delete my last note", "remove last note", "undo last note",
+}
 PERIOD_QUESTION = "Did you mean AM or PM? You can also say morning or evening."
+
+
+def _is_plausible_when(preposition, expr):
+    lower = expr.strip().casefold()
+    if preposition.casefold() == "in":
+        return duration_seconds(lower) > 0
+    if preposition.casefold() == "at":
+        hour, sep, suffix = lower.partition(" ")
+        if hour in NUMBERS:
+            lower = str(NUMBERS[hour]) + sep + suffix
+        if re.fullmatch(r"[0-9]{1,2}", lower) and 1 <= int(lower) <= 12:
+            return True
+        return next_clock_time(lower, 0) is not None
+    return False
 
 
 @dataclass
@@ -164,7 +185,7 @@ class ReminderTurn:
             if request := WHEN.fullmatch(reminder[1] or ""):
                 draft.when = f"{request[1]} {request[2]}"
                 draft.label = request[3] or ""
-            elif reminder[1] and (inv := INVERTED_WHEN.fullmatch(reminder[1])):
+            elif reminder[1] and (inv := INVERTED_WHEN.fullmatch(reminder[1])) and _is_plausible_when(inv[2], inv[3]):
                 draft.label = inv[1].strip()
                 draft.when = f"{inv[2]} {inv[3]}".strip()
             elif reminder[1] and reminder[1].casefold().startswith("to "):
@@ -183,12 +204,24 @@ class ReminderTurn:
             draft.when += " am" if period[1] == "morning" else " pm"
         elif draft.missing == "period" and len(lower.split()) == 1:
             return self.ask(draft, "period", PERIOD_QUESTION, now)
-        elif draft.missing == "label" and not NEW_QUESTION.match(lower) and len(command) <= 240:
+        elif (
+            draft.missing == "label"
+            and not NEW_QUESTION.match(lower)
+            and lower not in EXPLICIT_COMMANDS
+            and not re.match(r"^(?:(?:take|add|save)(?: a)? note(?::|\s+to)?|note:|note to self:?)\s+", lower)
+            and len(command) <= 240
+        ):
             draft.label = command[3:] if lower.startswith("to ") else command
-        elif draft.missing == "time" and WHEN.fullmatch(command) and draft.kind == "reminder":
-            match = WHEN.fullmatch(command)
-            draft.when = f"{match[1]} {match[2]}"
-            draft.label = match[3] or draft.label
+        elif draft.missing == "time" and draft.kind == "reminder":
+            if match := WHEN.fullmatch(command):
+                draft.when = f"{match[1]} {match[2]}"
+                draft.label = match[3] or draft.label
+            elif duration_seconds(lower):
+                draft.when = f"in {command}"
+            elif _is_plausible_when("at", command):
+                draft.when = f"at {command}"
+            else:
+                return None
         elif draft.kind == "timer" and duration_seconds(lower):
             draft.when = command
         else:

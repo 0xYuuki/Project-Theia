@@ -113,8 +113,8 @@ class Job(QRunnable):
             pass
         except AssistantError as error:
             if self.attachment is not None:
-                doc_name = self.assistant.document.name if self.assistant.document is not None else ""
-                self.signals.attached.emit(doc_name)
+                doc = getattr(self.assistant, "document", None)
+                self.signals.attached.emit(doc.name if doc is not None else "")
             self.signals.message.emit("System", str(error))
         except Exception:
             self.signals.message.emit("System", "Something went wrong while processing that request.")
@@ -221,9 +221,19 @@ class Window(QMainWindow):
         self.entry.setFocus()
 
     def clear_chat(self):
+        if self.closing:
+            return
+        if self.job is not None:
+            self.add_message("System", "Wait for the current turn to finish before clearing the chat.")
+            return
         self.transcript.clear()
-        self.assistant.history.clear()
+        if hasattr(self.assistant, "history"):
+            self.assistant.history.clear()
         self.assistant.active_recap = None
+        self.assistant.document_context = None
+        turn = getattr(self.assistant, "reminder_turn", None)
+        if turn is not None:
+            turn.draft = None
         self.add_message("System", "Conversation cleared.")
 
     def handle_escape(self):
@@ -231,6 +241,8 @@ class Window(QMainWindow):
             self.stop_speaking()
         elif self.job is not None:
             self.job.abort()
+            if not self.closing:
+                self.set_status("Cancelling…")
         elif self.correcting:
             self.cancel_correction()
 
@@ -703,6 +715,7 @@ class Window(QMainWindow):
     def closeEvent(self, event):
         if self.job is not None or self.listener is not None:
             self.closing = True
+            self.monitor.stop()
             self.hands_free.setChecked(False)
             if self.listener is not None:
                 self.listener.abort()

@@ -33,19 +33,20 @@ def is_silent_wav(wav):
 class WhisperTranscriber:
     def __init__(self, settings):
         local_cli = LOCAL_INSTALL / "build" / "bin" / "whisper-cli"
+        configured_cli = (settings.get("WHISPER_CLI") or "").strip()
         self.executable = (
-            settings.get("WHISPER_CLI")
+            configured_cli
             or shutil.which(str(local_cli))
             or shutil.which("whisper-cli")
         )
         self.gpu_executable = None
-        if not settings.get("WHISPER_CLI"):
+        if not configured_cli:
             self.gpu_executable = shutil.which(str(LOCAL_INSTALL / "build-vulkan" / "bin" / "whisper-cli"))
         self.vulkan_device = settings.get("WHISPER_VULKAN_DEVICE")
         models = LOCAL_INSTALL / "models"
         accurate_model = models / ACCURATE_MODEL
         fast_model = models / FAST_MODEL
-        configured_model = settings.get("WHISPER_MODEL_PATH")
+        configured_model = (settings.get("WHISPER_MODEL_PATH") or "").strip()
         default_model = accurate_model if accurate_model.is_file() else fast_model
         self.model = Path(configured_model or default_model).expanduser()
         if not self.model.is_absolute():

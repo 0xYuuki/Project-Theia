@@ -51,7 +51,7 @@ def listen_for_speech(stop, *, start_timeout=None, snapshot=None, duration=None)
             blocksize=rate * FRAME_MS // 1000, callback=capture,
         ) as stream:
             return collect_speech(frames, stream, webrtcvad.Vad(2), rate, stop, start_timeout, snapshot, duration=duration)
-    except (sd.PortAudioError, ValueError) as error:
+    except (sd.PortAudioError, ValueError, KeyError, TypeError) as error:
         raise AssistantError("Couldn't open the microphone. Check Fedora Sound settings.") from error
 
 

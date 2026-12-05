@@ -13,7 +13,7 @@ python3 -m venv .venv
 .venv/bin/python main.py
 ```
 
-Try `help`, `check CPU`, `check RAM`, `check disk`, `what time is it`, `what day is it`, `what is the date`, `check battery`, `check uptime`, `check volume`, `set volume to 50%`, or `open firefox`. The launcher also accepts `files`, `terminal`, `calculator`, `editor`, and `settings` when a supported app is installed. You can also press **Esc** to cancel an active turn or speech, and **Ctrl+L** to clear the conversation.
+Try `help`, `check CPU`, `check RAM`, `check disk`, `check battery`, `check uptime`, `check IP`, `top processes`, `what time is it`, `what day is it`, `check volume`, `set volume to 50%`, `calculate 15% of 240`, or `open firefox`. The launcher also accepts `files`, `terminal`, `calculator`, `editor`, and `settings` when a supported app is installed. You can also press **Esc** to cancel an active turn or speech, and **Ctrl+L** to clear the conversation.
 
 ## Use offline voice commands
 
@@ -142,7 +142,7 @@ Say or type “Set a timer for 10 minutes,” “Remind me in 20 minutes to chec
 
 ### Quick notes
 
-Say or type “Take a note: Buy groceries tomorrow” or “Note: Meeting notes.” Review your notes at any time with “Read my notes” or “List notes,” and clear them with “Clear my notes.” Notes are saved locally in SQLite.
+Say or type “Take a note: Buy groceries tomorrow” or “Note: Meeting notes.” Review your notes at any time with “Read my notes” or “List notes,” remove the latest with “Delete last note,” and clear all of them with “Clear my notes.” Notes are saved locally in SQLite.
 
 You can start with “Remind me at six.” When Theia asks, say “PM,” then “Check the oven.” Say “Cancel that” to discard the unfinished reminder. A hands-free draft ends when the follow-up window expires. If you use typed chat or **Record**, respond to each follow-up within 60 seconds.
 

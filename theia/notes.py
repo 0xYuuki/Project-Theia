@@ -53,3 +53,13 @@ class Notes:
         with self.database() as db:
             count = db.execute("DELETE FROM notes").rowcount
             return count
+
+    def delete_last(self):
+        if not self.path.exists():
+            return None
+        with self.database() as db:
+            row = db.execute("SELECT id, created, text FROM notes ORDER BY id DESC LIMIT 1").fetchone()
+            if row is None:
+                return None
+            db.execute("DELETE FROM notes WHERE id = ?", (row[0],))
+            return Note(*row)

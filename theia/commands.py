@@ -1,6 +1,9 @@
+import ast
+import operator
 import os
 import re
 import shutil
+import socket
 import subprocess
 import time
 from datetime import datetime
@@ -20,6 +23,30 @@ APPS = {
     "editor": ("gnome-text-editor", "gedit", "kate", "kwrite"),
     "settings": ("gnome-control-center", "systemsettings"),
 }
+
+APP_ALIASES = {
+    "browser": "firefox",
+    "web browser": "firefox",
+    "file manager": "files",
+    "calc": "calculator",
+    "text editor": "editor",
+    "system settings": "settings",
+}
+
+_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+_UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+
+def _clean_env():
+    return {key: value for key, value in os.environ.items() if key != "OPENAI_API_KEY"}
 
 TIME_FORMAT_REQUEST = re.compile(
     r"(?:please )?(?:(?:can|could|would) you )?(?:always )?"
@@ -44,10 +71,9 @@ def launch(name):
         executable = shutil.which(candidate)
         if executable:
             args = APPS[name][1:] if name == "files" else ()
-            env = {key: value for key, value in os.environ.items() if key != "OPENAI_API_KEY"}
             try:
                 subprocess.Popen(
-                    [executable, *args], env=env, start_new_session=True,
+                    [executable, *args], env=_clean_env(), start_new_session=True,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             except OSError:
@@ -63,7 +89,7 @@ def pipewire_volume():
     try:
         result = subprocess.run(
             [executable, "get-volume", "@DEFAULT_AUDIO_SINK@"],
-            capture_output=True, text=True, check=True, timeout=2,
+            capture_output=True, text=True, check=True, timeout=2, env=_clean_env(),
         )
         line = result.stdout.strip()
         parts = line.split()
@@ -83,7 +109,7 @@ def set_pipewire_volume(arg):
     try:
         subprocess.run(
             [executable, "set-volume", "@DEFAULT_AUDIO_SINK@", arg],
-            check=True, timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=True, timeout=2, env=_clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         info = pipewire_volume()
         if info is not None:
@@ -102,11 +128,139 @@ def set_pipewire_mute(mute=True):
     try:
         subprocess.run(
             [executable, "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if mute else "0"],
-            check=True, timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=True, timeout=2, env=_clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         return "Audio muted." if mute else "Audio unmuted."
     except (OSError, subprocess.SubprocessError):
         return "Couldn't change mute status."
+
+
+def _eval_math_node(node):
+    if isinstance(node, ast.Expression):
+        return _eval_math_node(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        if abs(node.value) > 1e12:
+            raise ValueError("Number too large")
+        return node.value
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
+        return _UNARY_OPS[type(node.op)](_eval_math_node(node.operand))
+    if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
+        left = _eval_math_node(node.left)
+        right = _eval_math_node(node.right)
+        if isinstance(node.op, ast.Pow) and (abs(right) > 100 or abs(left) > 1e6):
+            raise ValueError("Exponent too large")
+        result = _BIN_OPS[type(node.op)](left, right)
+        if abs(result) > 1e15:
+            raise ValueError("Result too large")
+        return result
+    raise ValueError("Unsupported expression")
+
+
+def safe_math_reply(command):
+    explicit = False
+    expr = command
+    if match := re.fullmatch(r"(?:calculate|calc|compute|evaluate)\s+(.+)", command):
+        expr = match[1]
+        explicit = True
+    elif match := re.fullmatch(r"what(?:'s|’s| is)\s+(.+)", command):
+        expr = match[1]
+        explicit = True
+    if len(expr) > 120:
+        return None
+    if pct := re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+(\d+(?:\.\d+)?)", expr):
+        value = (float(pct[1]) / 100.0) * float(pct[2])
+        formatted = int(value) if value == int(value) else round(value, 6)
+        return f"The result is {formatted:g}."
+    normalized = expr
+    for phrase, sym in (
+        ("multiplied by", "*"),
+        ("divided by", "/"),
+        ("to the power of", "**"),
+        ("plus", "+"),
+        ("minus", "-"),
+        ("times", "*"),
+        ("over", "/"),
+        ("modulo", "%"),
+        ("mod", "%"),
+    ):
+        normalized = re.sub(rf"\b{phrase}\b", f" {sym} ", normalized)
+    normalized = re.sub(r"(?<=\d)\s*x\s*(?=\d)", " * ", normalized)
+    if not explicit and not re.search(r"[+\-*/%]", normalized):
+        return None
+    if not re.fullmatch(r"[0-9+\-*/%().\s]+", normalized):
+        return None
+    try:
+        tree = ast.parse(normalized.strip(), mode="eval")
+        value = _eval_math_node(tree)
+    except ZeroDivisionError:
+        return "Cannot divide by zero."
+    except (SyntaxError, ValueError, TypeError, OverflowError):
+        return None
+    if isinstance(value, float):
+        rounded = round(value, 8)
+        if rounded == int(rounded):
+            value = int(rounded)
+        else:
+            value = rounded
+    return f"The result is {value:g}."
+
+
+def _format_uptime(seconds):
+    total_minutes = max(0, int(seconds // 60))
+    days, rem_minutes = divmod(total_minutes, 1440)
+    hours, minutes = divmod(rem_minutes, 60)
+
+    def unit(val, name):
+        return f"{val} {name}" if val == 1 else f"{val} {name}s"
+
+    parts = []
+    if days > 0:
+        parts.append(unit(days, "day"))
+    if hours > 0 or days > 0:
+        parts.append(unit(hours, "hour"))
+    parts.append(unit(minutes, "minute"))
+    if len(parts) == 1:
+        return f"System uptime is {parts[0]}."
+    if len(parts) == 2:
+        return f"System uptime is {parts[0]} and {parts[1]}."
+    return f"System uptime is {parts[0]}, {parts[1]}, and {parts[2]}."
+
+
+def network_reply():
+    stats = psutil.net_if_stats()
+    addrs = psutil.net_if_addrs()
+    active = []
+    for iface, entries in addrs.items():
+        if iface == "lo":
+            continue
+        iface_stat = stats.get(iface)
+        if iface_stat is not None and not iface_stat.isup:
+            continue
+        for addr in entries:
+            if addr.family == socket.AF_INET and addr.address and not addr.address.startswith("127."):
+                active.append(f"{iface}: {addr.address}")
+    host = socket.gethostname()
+    if active:
+        return f"Hostname is {host}. Active IPv4: " + ", ".join(active) + "."
+    return f"Hostname is {host}. No active non-loopback network connection detected."
+
+
+def top_processes_reply():
+    items = []
+    for proc in psutil.process_iter(["name", "memory_info"]):
+        try:
+            info = proc.info
+            mem = info.get("memory_info")
+            name = info.get("name")
+            if mem is not None and name:
+                items.append((mem.rss, name))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    if not items:
+        return "Couldn't read running process memory usage."
+    top = sorted(items, reverse=True)[:3]
+    summary = ", ".join(f"{name} ({rss / (1024 ** 2):.0f} MiB)" for rss, name in top)
+    return f"Top memory processes: {summary}."
 
 
 def normalize_command(message, *, preserve_case=False):
@@ -141,11 +295,14 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False):
             return "I'll speak at my usual speed."
     if command in {"help", "commands"}:
         return (
-            "Try check CPU, check RAM, check disk, what time is it, use 12-hour time, "
-            "set a timer for 10 minutes, or open firefox, files, terminal, or calculator."
+            "Try check CPU, check RAM, check disk, check battery, check uptime, check IP, top processes, "
+            "what time is it, what day is it, check volume, set volume to 50%, take a note: ..., "
+            "set a timer for 10 minutes, calculate 15% of 240, clear chat, "
+            "or open firefox, files, terminal, calculator, editor, or settings."
         )
     if command.startswith("open "):
-        app = command[5:].strip()
+        app = re.sub(r"^(?:the|a|my)\s+", "", command[5:].strip())
+        app = APP_ALIASES.get(app, app)
         if recorded and app not in APPS and re.fullmatch(r"[a-z]+(?: [a-z]+)?", app):
             candidates = get_close_matches(app.replace(" ", ""), APPS, cutoff=0.65)
             if len(candidates) == 1:
@@ -154,6 +311,7 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False):
                 choices = ", ".join(f"‘open {name}’" for name in candidates)
                 return f"Which app did you mean? Say {choices}."
         return launcher(app)
+    orig_command = command
     command = re.sub(r"\bc[. ]+p[. ]+u\b\.?", "cpu", command)
     command = re.sub(r"\br[. ]+a[. ]+m\b\.?", "ram", command)
     command = re.sub(r"^(?:show(?: me)?|what(?:['’]s| is)) ", "check ", command)
@@ -192,18 +350,27 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False):
         if battery is None:
             return "No battery detected (running on AC power or battery status unavailable)."
         percent = round(battery.percent)
-        status = "charging" if battery.power_plugged else "on battery power"
+        if battery.power_plugged is None:
+            status = "status unknown"
+        else:
+            status = "charging" if battery.power_plugged else "on battery power"
         return f"Battery is at {percent}% ({status})."
     if command in {
         "check uptime", "uptime", "system uptime",
         "how long has the system been up", "how long has my computer been on",
     }:
-        boot = time.time() - psutil.boot_time()
-        hours = int(boot // 3600)
-        minutes = int((boot % 3600) // 60)
-        if hours > 0:
-            return f"System uptime is {hours} hours and {minutes} minutes."
-        return f"System uptime is {minutes} minutes."
+        return _format_uptime(time.time() - psutil.boot_time())
+    if command in {
+        "check ip", "check ip address", "ip address", "what is my ip", "what is my ip address",
+        "check network", "network status",
+    }:
+        return network_reply()
+    if command in {
+        "top processes", "check top processes", "check processes",
+        "what is using the most memory", "what is using the most ram",
+        "check using the most memory", "check using the most ram",
+    }:
+        return top_processes_reply()
     if command in {"check volume", "volume", "what is the volume", "get volume", "sound volume"}:
         info = pipewire_volume()
         if info is not None:
@@ -214,11 +381,15 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False):
         return set_pipewire_mute(True)
     if command in {"unmute", "unmute audio", "unmute sound"}:
         return set_pipewire_mute(False)
-    if command in {"increase volume", "volume up", "turn up the volume", "turn up volume", "louder"}:
-        return set_pipewire_volume("10%+")
-    if command in {"decrease volume", "volume down", "turn down the volume", "turn down volume", "quieter", "lower volume"}:
-        return set_pipewire_volume("10%-")
-    if match := re.fullmatch(r"set (?:the )?volume (?:to )?(\d{1,3})\s*%?", command):
+    if match := re.fullmatch(r"(?:increase volume|volume up|turn up(?: the)? volume|louder)(?:\s+by\s+(\d{1,3})\s*(?:%|percent)?)?", command):
+        step = max(1, min(100, int(match[1]))) if match[1] else 10
+        return set_pipewire_volume(f"{step}%+")
+    if match := re.fullmatch(r"(?:decrease volume|volume down|turn down(?: the)? volume|quieter|lower volume)(?:\s+by\s+(\d{1,3})\s*(?:%|percent)?)?", command):
+        step = max(1, min(100, int(match[1]))) if match[1] else 10
+        return set_pipewire_volume(f"{step}%-")
+    if match := re.fullmatch(r"set (?:the )?volume (?:to )?(\d{1,3})\s*(?:%|percent)?", command):
         vol = max(0, min(100, int(match[1])))
         return set_pipewire_volume(f"{vol}%")
+    if math_answer := safe_math_reply(orig_command):
+        return math_answer
     return None

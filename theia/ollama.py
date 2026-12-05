@@ -25,8 +25,9 @@ def parse_ollama_host(raw):
 def sanitize_reply(text):
     if not isinstance(text, str):
         return ""
-    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", text).strip()
-    return cleaned if cleaned else text.strip()
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", text)
+    cleaned = re.sub(r"<think>[\s\S]*$", "", cleaned)
+    return cleaned.strip()
 
 
 class OllamaChat:

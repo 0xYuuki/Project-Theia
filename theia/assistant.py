@@ -237,6 +237,8 @@ class Assistant:
         if lower_command in {"clear chat", "clear conversation", "clear history", "reset conversation", "new chat"}:
             self.history.clear()
             self.active_recap = None
+            self.document_context = None
+            turn.draft = None
             msg = "Conversation history cleared."
             return Reply(msg, msg)
         if lower_command in {"read my notes", "list notes", "show notes", "show my notes", "read notes"}:
@@ -246,13 +248,28 @@ class Assistant:
                 return Reply(msg, msg)
             lines = [f"• {note.text}" for note in items]
             text = "Your recent notes:\n" + "\n".join(lines)
-            speech = f"You have {len(items)} notes. " + " ".join(f"Note: {n.text}." for n in items[:3])
+            if len(items) == 1:
+                speech = f"You have 1 note: {items[0].text}."
+            else:
+                speech = f"You have {len(items)} saved notes. The latest is: {items[-1].text}."
             return Reply(text, short_speech(speech))
+        if lower_command in {"delete last note", "delete my last note", "remove last note", "undo last note"}:
+            deleted = self.notes.delete_last()
+            if deleted is None:
+                msg = "You have no saved notes to delete."
+                return Reply(msg, msg)
+            msg = f"Deleted your last note: “{deleted.text}”."
+            return Reply(msg, msg)
         if lower_command in {"clear notes", "clear my notes", "delete notes", "delete all notes"}:
             count = self.notes.clear()
-            msg = f"Cleared {count} notes." if count else "No notes to clear."
+            noun = "note" if count == 1 else "notes"
+            msg = f"Cleared {count} {noun}." if count else "No notes to clear."
             return Reply(msg, msg)
-        if note_match := re.fullmatch(r"(?:take a note(?::|\s+to)?|note:?|add note(?::|\s+to)?)\s+(.+)", command, re.IGNORECASE):
+        if note_match := re.fullmatch(
+            r"(?:(?:take|add|save)(?: a)? note(?::|\s+to)?|note:|note to self:?)\s+(.+)",
+            command,
+            re.IGNORECASE,
+        ):
             note_text = note_match[1].strip()
             if note_text:
                 self.notes.add(note_text)

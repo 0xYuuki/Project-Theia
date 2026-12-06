@@ -1,4 +1,5 @@
 import ast
+import math
 import operator
 import os
 import re
@@ -150,8 +151,8 @@ def _eval_math_node(node):
         if isinstance(node.op, ast.Pow) and (abs(right) > 100 or abs(left) > 1e6):
             raise ValueError("Exponent too large")
         result = _BIN_OPS[type(node.op)](left, right)
-        if abs(result) > 1e15:
-            raise ValueError("Result too large")
+        if isinstance(result, complex) or not math.isfinite(result) or abs(result) > 1e15:
+            raise ValueError("Result out of range")
         return result
     raise ValueError("Unsupported expression")
 
@@ -346,7 +347,10 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False):
         "check battery", "battery", "battery status", "check battery level",
         "check battery percentage", "how much battery do i have", "battery level",
     }:
-        battery = psutil.sensors_battery()
+        try:
+            battery = psutil.sensors_battery()
+        except (OSError, NotImplementedError):
+            return "Battery status is unavailable."
         if battery is None:
             return "No battery detected (running on AC power or battery status unavailable)."
         percent = round(battery.percent)

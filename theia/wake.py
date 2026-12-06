@@ -121,6 +121,7 @@ class WakeJob(QRunnable):
                     answer.text, speech=answer.speech if spoken else "", message=command,
                 )
                 if action == "hands_free_off":
+                    self.stop.set()
                     return
 
             transcript = self.hear(FOLLOW_UP_STATUS, start_timeout=12, prompt=reminder_turn.transcription_prompt)

@@ -70,11 +70,15 @@ class Reminders:
 
     def cancel_matching(self, query):
         term = " ".join(query.split()).strip().casefold()
+        alt = re.sub(r"^(?:the|my|a)\s+", "", term)
         if not term or not self.path.exists():
             return []
         with self.database() as db:
             rows = db.execute("SELECT id, due, label FROM reminders ORDER BY due, id").fetchall()
-            matches = [Reminder(*row) for row in rows if term in row[2].casefold()]
+            matches = [
+                Reminder(*row) for row in rows
+                if term in row[2].casefold() or (alt and alt in row[2].casefold())
+            ]
             if not matches:
                 return []
             db.executemany("DELETE FROM reminders WHERE id = ?", [(item.id,) for item in matches])
@@ -211,6 +215,11 @@ class ReminderTurn:
             if removed is None:
                 return "You have no pending timers or reminders to cancel."
             return f"Cancelled reminder: {removed.label}."
+        if lower in {"cancel reminder", "cancel my reminder", "delete reminder", "delete my reminder"}:
+            return (
+                "Which reminder should I cancel? Say 'list reminders', 'cancel last reminder', "
+                "or 'cancel my reminder about ...'."
+            )
         if match := re.fullmatch(
             r"(?:cancel|delete|remove) (?:my |the )?reminders?(?: about| for| titled)? (.+)",
             command.rstrip(".!? "),

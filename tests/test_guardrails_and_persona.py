@@ -234,3 +234,43 @@ class GuardrailsAndPersonaTests(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         dialog.build_model()
         self.assertEqual(dialog.audio_action, "build_model")
+
+    def test_stress_edge_cases_and_malformed_configs(self):
+        from theia.commands import safe_math_reply
+        from theia.ollama import parse_ollama_host
+        from theia.wake import WakeJob
+        import queue
+
+        # Malformed OLLAMA_HOST values must never crash startup
+        self.assertEqual(parse_ollama_host("https://bad:port"), ("127.0.0.1", 11434))
+        self.assertEqual(parse_ollama_host(":::invalid"), ("127.0.0.1", 11434))
+        self.assertEqual(parse_ollama_host("0.0.0.0:11434"), ("127.0.0.1", 11434))
+
+        # Complex and non-finite math must be rejected safely
+        self.assertIsNone(safe_math_reply("calculate (-1) ** 0.5"))
+        self.assertIsNone(safe_math_reply("calculate 1e308 * 10"))
+
+        # Battery OSError must not crash
+        with patch("theia.commands.psutil.sensors_battery", side_effect=OSError("acpi error")):
+            self.assertEqual(self.assistant.reply("Check battery"), "Battery status is unavailable.")
+
+        # Hands-free voice command must refuse when Whisper is unavailable
+        self.assistant.whisper = SimpleNamespace(unavailable_reason="Install whisper.", transcribe=Mock())
+        denied = self.assistant.prepare_reply("Turn on hands-free")
+        self.assertIsNone(denied.action)
+        self.assertIn("Install whisper", denied.text)
+
+        # Reminder matching strips leading articles and prompts when query omitted
+        now = datetime(2026, 12, 6, 10, 0).timestamp()
+        self.assistant.reminders.add(now + 600, "oven")
+        self.assertIn("Cancelled reminder: oven", self.assistant.reply("Cancel my reminder about the oven"))
+        self.assertIn("Which reminder should I cancel", self.assistant.reply("Cancel my reminder"))
+
+        # WakeJob stops immediately on hands_free_off without looping back to mic
+        transcripts = iter(["Hey Theia, turn off hands-free", "Should never be read"])
+        self.assistant.whisper = SimpleNamespace(unavailable_reason="", transcribe=lambda w, **_: next(transcripts))
+        job = WakeJob(self.assistant, False, None, queue.Queue())
+        with patch("theia.wake.listen_for_speech", return_value=b"wav"):
+            job.run()
+        self.assertTrue(job.stop.is_set())
+        self.assertEqual(next(transcripts), "Should never be read")

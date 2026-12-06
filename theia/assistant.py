@@ -287,6 +287,11 @@ class Assistant:
         if lower_command in {"turn off speaking", "stop speaking replies", "disable voice", "disable speaking", "mute replies", "be quiet"}:
             return Reply("Speech replies turned off.", "", action="voice_off")
         if lower_command in {"turn on hands-free", "turn on hands free", "enable hands-free", "enable hands free", "start hands-free listening", "listen hands-free"}:
+            if self.voice_backend != "whisper":
+                msg = "Hands-free listening requires offline Whisper transcription."
+                return Reply(msg, msg)
+            if reason := self.voice_unavailable_reason:
+                return Reply(reason, reason)
             msg = "Hands-free listening enabled."
             return Reply(msg, msg, action="hands_free_on")
         if lower_command in {"turn off hands-free", "turn off hands free", "disable hands-free", "disable hands free", "stop hands-free listening"}:

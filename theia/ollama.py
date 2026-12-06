@@ -16,9 +16,14 @@ def parse_ollama_host(raw):
         return "127.0.0.1", 11434
     if "://" not in raw:
         raw = f"http://{raw}"
-    parsed = urlparse(raw)
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or 11434
+    try:
+        parsed = urlparse(raw)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 11434
+    except ValueError:
+        return "127.0.0.1", 11434
+    if host in {"0.0.0.0", "::"}:
+        host = "127.0.0.1"
     return host, port
 
 

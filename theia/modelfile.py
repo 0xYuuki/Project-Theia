@@ -43,7 +43,7 @@ def render_modelfile(base_model=DEFAULT_MODEL):
         f'SYSTEM """{PERSONA_SYSTEM}"""',
     ]
     for msg in EXEMPLAR_MESSAGES:
-        escaped = msg["content"].replace('"', '\\"')
+        escaped = msg["content"].replace('"', '\\"').replace("\n", "\\n")
         lines.append(f'MESSAGE {msg["role"]} "{escaped}"')
     return "\n".join(lines) + "\n"
 

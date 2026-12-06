@@ -20,7 +20,9 @@ from theia.errors import AssistantError, NoSpeechDetected, OperationCancelled
 from theia.process import run_process
 
 
-VOICE_MODEL = Path(__file__).resolve().parents[1] / ".piper-voices" / "en_US-kristin-medium.onnx"
+VOICES_DIR = Path(__file__).resolve().parents[1] / ".piper-voices"
+DEFAULT_VOICE_NAME = "en_US-kristin-medium"
+VOICE_MODEL = VOICES_DIR / f"{DEFAULT_VOICE_NAME}.onnx"
 FRAME_MS = 20
 LEAD_FRAMES = 15
 MAX_CLIP_FRAMES = 750
@@ -130,22 +132,35 @@ def encode_wav(pcm, rate):
     return buffer.getvalue()
 
 
+def available_voices(voices_dir=VOICES_DIR):
+    if not Path(voices_dir).is_dir():
+        return []
+    voices = []
+    for path in sorted(Path(voices_dir).glob("*.onnx")):
+        if path.with_suffix(".onnx.json").is_file():
+            voices.append(path.stem)
+    return voices
+
+
 @cache
-def load_voice():
-    if not VOICE_MODEL.is_file() or not VOICE_MODEL.with_suffix(".onnx.json").is_file():
+def load_voice(voice_name=None):
+    target = VOICES_DIR / f"{voice_name}.onnx" if voice_name else VOICE_MODEL
+    if not target.is_file() or not target.with_suffix(".onnx.json").is_file():
+        target = VOICE_MODEL
+    if not target.is_file() or not target.with_suffix(".onnx.json").is_file():
         raise AssistantError("Download the Piper voice from the setup instructions in the README.")
     try:
         from piper import PiperVoice
     except (ImportError, OSError) as error:
         raise AssistantError("Install the project requirements to use Theia's voice.") from error
     try:
-        return PiperVoice.load(VOICE_MODEL)
+        return PiperVoice.load(target)
     except (OSError, ValueError, RuntimeError) as error:
         raise AssistantError("Couldn't load the Piper voice. Try downloading the voice model again.") from error
 
 
-def synthesize_speech(message, *, length_scale=None):
-    voice = load_voice()
+def synthesize_speech(message, *, length_scale=None, voice_name=None):
+    voice = load_voice(voice_name)
     synthesis_config = None
     if length_scale is not None:
         from piper import SynthesisConfig
@@ -157,13 +172,17 @@ def synthesize_speech(message, *, length_scale=None):
     return audio.getvalue()
 
 
-def render_speech(message, *, length_scale=None):
+def render_speech(message, *, length_scale=None, voice_name=None):
     document = QTextDocument()
     document.setLayoutEnabled(False)
     features = QTextDocument.MarkdownFeature
     document.setMarkdown(message, features.MarkdownDialectGitHub | features.MarkdownNoHTML)
     spoken_text = document.toPlainText().replace("\ufffc", " ").strip()
-    return synthesize_speech(spoken_text, length_scale=length_scale) if spoken_text else b""
+    if not spoken_text:
+        return b""
+    if voice_name is None:
+        return synthesize_speech(spoken_text, length_scale=length_scale)
+    return synthesize_speech(spoken_text, length_scale=length_scale, voice_name=voice_name)
 
 
 def target_args(target):
@@ -187,10 +206,13 @@ def play_audio(audio, *, cancel=None, target=None):
         raise AssistantError("Speech playback failed. Check your audio output.") from error
 
 
-def speak(message, *, cancel=None, length_scale=None):
+def speak(message, *, cancel=None, length_scale=None, voice_name=None):
     if cancel is not None and cancel.is_set():
         raise OperationCancelled
-    audio = render_speech(message, length_scale=length_scale)
+    if voice_name is None:
+        audio = render_speech(message, length_scale=length_scale)
+    else:
+        audio = render_speech(message, length_scale=length_scale, voice_name=voice_name)
     if audio:
         play_audio(audio, cancel=cancel)
 
@@ -219,7 +241,7 @@ def play_chime(kind="wake"):
         play_audio(render_chime(kind))
 
 
-def speak_stream(chunks, *, cancel=None, length_scale=None):
+def speak_stream(chunks, *, cancel=None, length_scale=None, voice_name=None):
     """Stream text chunks into sentences, pipelining TTS synthesis and playback."""
     buffer = ""
     sentence_end = re.compile(r"^(.*?[.!?])(?:\s+|$)")
@@ -249,12 +271,12 @@ def speak_stream(chunks, *, cancel=None, length_scale=None):
         first = next(it, None)
         if first is None:
             return
-        future = pool.submit(render_speech, first, length_scale=length_scale)
+        future = pool.submit(render_speech, first, length_scale=length_scale, voice_name=voice_name)
         for nxt in it:
             if cancel is not None and cancel.is_set():
                 raise OperationCancelled
             audio = future.result()
-            future = pool.submit(render_speech, nxt, length_scale=length_scale)
+            future = pool.submit(render_speech, nxt, length_scale=length_scale, voice_name=voice_name)
             if audio:
                 play_audio(audio, cancel=cancel)
         if cancel is not None and cancel.is_set():

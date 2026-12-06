@@ -38,7 +38,14 @@ class Notes:
         if not clean_text or len(clean_text) > MAX_NOTE:
             raise AssistantError(f"Notes must be between 1 and {MAX_NOTE} characters.")
         with self.database() as db:
-            db.execute("INSERT INTO notes (created, text) VALUES (?, ?)", (time.time(), clean_text))
+            cur = db.execute("INSERT INTO notes (created, text) VALUES (?, ?)", (time.time(), clean_text))
+            return cur.lastrowid
+
+    def delete(self, note_id):
+        if not self.path.exists():
+            return False
+        with self.database() as db:
+            return db.execute("DELETE FROM notes WHERE id = ?", (note_id,)).rowcount > 0
 
     def list(self, limit=10):
         if not self.path.exists():

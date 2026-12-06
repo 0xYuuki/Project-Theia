@@ -1,11 +1,44 @@
+from collections import deque
 from dataclasses import dataclass, field
-from threading import Event
+from threading import Event, RLock
 from time import monotonic
 
 from PySide6.QtCore import QObject, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
 from theia.errors import AssistantError, OperationCancelled
+
+
+class ClipboardRing:
+    """In-memory only history of recent clipboard text entries (never persisted to disk)."""
+
+    def __init__(self, maxlen=5):
+        self._items = deque(maxlen=maxlen)
+        self._lock = RLock()
+
+    def push(self, text):
+        clean = (text or "").strip()
+        if not clean or len(clean) > 4000:
+            return
+        with self._lock:
+            if self._items and self._items[0] == clean:
+                return
+            self._items.appendleft(clean)
+
+    def items(self):
+        with self._lock:
+            return list(self._items)
+
+    def get(self, index_one_based):
+        with self._lock:
+            idx = index_one_based - 1
+            if 0 <= idx < len(self._items):
+                return self._items[idx]
+            return None
+
+    def clear(self):
+        with self._lock:
+            self._items.clear()
 
 
 @dataclass

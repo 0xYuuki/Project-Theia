@@ -103,11 +103,19 @@ class WakeJob(QRunnable):
                 spoken = self.voice
                 feedback = FileFeedback(self.signals.status.emit, speak, self.stop, voice=spoken)
                 prefs = getattr(self.assistant, "preferences", None)
+                voice_name_fn = getattr(self.assistant, "voice_model_name", None)
+                voice_name = voice_name_fn() if callable(voice_name_fn) else None
+                voice_kw = {"voice_name": voice_name} if voice_name else {}
                 kwargs = {}
                 if spoken and prefs is not None and prefs.get("streaming_speech"):
                     kwargs["stream_speech"] = lambda chunks: (
                         self.signals.status.emit("Speaking"),
-                        speak_stream(chunks, cancel=self.stop, length_scale=self.assistant.speaking_pace(command)),
+                        speak_stream(
+                            chunks,
+                            cancel=self.stop,
+                            length_scale=self.assistant.speaking_pace(command),
+                            **voice_kw,
+                        ),
                     )
                 try:
                     answer = self.assistant.prepare_reply(
@@ -207,6 +215,9 @@ class WakeJob(QRunnable):
         self.signals.status.emit("Speaking")
         try:
             pace = self.assistant.speaking_pace(message)
+            voice_name_fn = getattr(self.assistant, "voice_model_name", None)
+            voice_name = voice_name_fn() if callable(voice_name_fn) else None
+            voice_kw = {"voice_name": voice_name} if voice_name else {}
             interruption = self.assistant.interruption
             route = interruption.route if message else None
             if route is not None:
@@ -216,9 +227,9 @@ class WakeJob(QRunnable):
                     interruption.disable()
                     self.signals.message.emit("System", f"Spoken interruption turned off. {error}")
                     if not self.playback.is_set() and not self.stop.is_set():
-                        speak(text, cancel=self.playback, length_scale=pace)
+                        speak(text, cancel=self.playback, length_scale=pace, **voice_kw)
             else:
-                speak(text, cancel=self.playback, length_scale=pace)
+                speak(text, cancel=self.playback, length_scale=pace, **voice_kw)
         except OperationCancelled:
             pass
         except AssistantError as error:

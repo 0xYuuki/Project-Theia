@@ -11,12 +11,17 @@ from dotenv import dotenv_values
 from openai import APIError, OpenAI, RateLimitError
 
 from theia import NAME
+from theia.audio import available_voices
+from theia.bookmarks import Bookmarks
+from theia.clipboard import ClipboardRing
 from theia.commands import local_reply, normalize_command, set_pipewire_mute
 from theia.desktop import media_control
 from theia.documents import Document
 from theia.errors import AssistantError, OperationCancelled
+from theia.focus import FocusLog
 from theia.guardrails import PendingConfirmation, guard_action_hallucination, strip_json_fences
 from theia.interruption import EchoInterruption
+from theia.knowledge import KnowledgeBase
 from theia.memory import Memory
 from theia.modelfile import CUSTOM_MODEL_NAME, create_theia_model
 from theia.notes import Notes
@@ -115,8 +120,13 @@ class Assistant:
         self.notes = Notes(self.preferences.path.with_name("notes.sqlite3"))
         self.memory = Memory(self.preferences.path.with_name("memory.sqlite3"))
         self.routines = Routines(self.preferences.path.with_name("routines.sqlite3"))
+        self.bookmarks = Bookmarks(self.preferences.path.with_name("bookmarks.json"))
+        self.knowledge = KnowledgeBase(self.preferences.path.with_name("knowledge.sqlite3"))
+        self.focus_log = FocusLog(self.preferences.path.with_name("focus.sqlite3"))
         self.recaps = Recaps(self.preferences.path.with_name("recaps.sqlite3"))
+        self.clipboard_ring = ClipboardRing(maxlen=5)
         self.confirmation = PendingConfirmation()
+        self.last_undo = None
         self.active_recap = None
         self.read_clipboard = None
         self.interruption = EchoInterruption()
@@ -257,11 +267,12 @@ class Assistant:
         message = f"I've resumed {recap.title}. What would you like to do next?"
         return Reply(f"{message}\n\n{recap.text}", message)
 
-    def explain_clipboard(self, *, cancel=None, spoken=False):
+    def voice_model_name(self):
+        selected = self.preferences.get("voice_model")
+        return None if selected == "default" else selected
+
+    def explain_text(self, text, *, cancel=None, spoken=False):
         ollama = self.require_local("explain copied text")
-        text = self.read_clipboard(cancel) if self.read_clipboard is not None else ""
-        if cancel is not None and cancel.is_set():
-            raise OperationCancelled
         if not text.strip():
             raise AssistantError("Copy some plain text first, then ask me to explain it.")
         if len(text) > 4000:
@@ -276,6 +287,13 @@ class Assistant:
         if cancel is not None and cancel.is_set():
             raise OperationCancelled
         return voice_reply(answer) if spoken else Reply(answer, answer)
+
+    def explain_clipboard(self, *, cancel=None, spoken=False):
+        self.require_local("explain copied text")
+        text = self.read_clipboard(cancel) if self.read_clipboard is not None else ""
+        if cancel is not None and cancel.is_set():
+            raise OperationCancelled
+        return self.explain_text(text, cancel=cancel, spoken=spoken)
 
     def prepare_reply(
         self, message, *, recorded=False, cancel=None, spoken=False,
@@ -302,16 +320,42 @@ class Assistant:
                 noun = "note" if count == 1 else "notes"
                 msg = f"Cleared {count} {noun}."
                 return Reply(msg, msg)
-        response = local_reply(message, preferences=self.preferences, recorded=recorded)
+        response = local_reply(message, preferences=self.preferences, recorded=recorded, bookmarks=self.bookmarks)
         if response is not None:
             turn.draft = None
             self.confirmation.clear()
             return Reply(response, response)
+        before_ids = {r.id for r in self.reminders.pending()} if turn.draft is not None or re.match(r"^(?:set|remind)\b", command, re.IGNORECASE) else None
         response = turn.reply(command, self.reminders, self.preferences.time_format)
         if response is not None:
             self.confirmation.clear()
+            if before_ids is not None:
+                after = self.reminders.pending()
+                created = [r for r in after if r.id not in before_ids]
+                if created:
+                    latest = created[-1]
+                    self.last_undo = ("reminder", latest.id, latest.label)
             return Reply(response, response)
         lower_command = command.casefold()
+        if lower_command in {"undo", "undo that", "undo last action"}:
+            undo = self.last_undo
+            self.last_undo = None
+            if undo is None:
+                return Reply("Nothing recent to undo.", "Nothing recent to undo.")
+            kind = undo[0]
+            if kind == "reminder":
+                self.reminders.cancel(undo[1])
+                msg = f"Undid reminder: {undo[2]}."
+                return Reply(msg, msg)
+            if kind == "note":
+                self.notes.delete(undo[1])
+                msg = f"Undid note: “{undo[2]}”."
+                return Reply(msg, msg)
+            if kind == "memory":
+                self.memory.forget(undo[1])
+                msg = f"Undid memory: “{undo[1]}”."
+                return Reply(msg, msg)
+            return Reply("Nothing recent to undo.", "Nothing recent to undo.")
         if lower_command in {"what can you do", "capabilities", "your features", "what are your features"}:
             msg = (
                 "I can check CPU, RAM, disk, battery, uptime, IP, and top processes; control PipeWire volume; "
@@ -372,6 +416,95 @@ class Assistant:
             media_control("pause")
             msg = f"Focus mode started until {format_due(due, self.preferences.time_format)}. Audio muted and media paused."
             return Reply(msg, msg)
+        if lower_command in {"focus stats", "pomodoro stats", "how many focus sessions did i finish today", "focus summary"}:
+            count, mins = self.focus_log.today_summary()
+            msg = f"Today you completed {count} focus session{'s' if count != 1 else ''} ({mins} minutes total)."
+            return Reply(msg, msg)
+        if pomo_match := re.fullmatch(r"(?:start )?pomodoro(?:\s+for\s+(.+))?", lower_command):
+            seconds = duration_seconds(pomo_match[1]) if pomo_match[1] else 25 * 60
+            if not seconds:
+                return Reply("Say start pomodoro or pomodoro for 25 minutes.", "Say start pomodoro or pomodoro for 25 minutes.")
+            mins = max(1, round(seconds / 60))
+            due = time.time() + seconds
+            rem_id = self.reminders.add(due, "Pomodoro finished — take a 5 minute break")
+            self.last_undo = ("reminder", rem_id, "Pomodoro")
+            self.focus_log.record(mins)
+            set_pipewire_mute(True)
+            media_control("pause")
+            msg = f"Pomodoro ({mins} min) started until {format_due(due, self.preferences.time_format)}. Audio muted."
+            return Reply(msg, msg)
+        if lower_command in {"start break", "take a break", "5 minute break", "start 5 minute break"}:
+            due = time.time() + 5 * 60
+            rem_id = self.reminders.add(due, "Break finished")
+            self.last_undo = ("reminder", rem_id, "Break")
+            msg = f"5-minute break started until {format_due(due, self.preferences.time_format)}."
+            return Reply(msg, msg)
+        if lower_command in {"list bookmarks", "show bookmarks", "my bookmarks"}:
+            bms = self.bookmarks.list()
+            if not bms:
+                return Reply("You have no saved app or site bookmarks.", "You have no saved app or site bookmarks.")
+            text = "Saved bookmarks:\n" + "\n".join(f"• {k} → {v.get('target')}" for k, v in bms.items())
+            return Reply(text, f"You have {len(bms)} saved bookmark{'s' if len(bms) != 1 else ''}.")
+        if rm_bm := re.fullmatch(r"(?:remove|delete) bookmark (.+)", command, re.IGNORECASE):
+            removed = self.bookmarks.remove(rm_bm[1])
+            msg = f"Removed bookmark “{rm_bm[1].strip()}”." if removed else f"No bookmark found named “{rm_bm[1].strip()}”."
+            return Reply(msg, msg)
+        if add_bm := re.fullmatch(r"bookmark(?:\s+(?:app|site))?\s+(.+?)\s+(?:as|to)\s+(.+)", command, re.IGNORECASE):
+            key, target = self.bookmarks.add(add_bm[1], add_bm[2])
+            msg = f"Bookmarked “{key}” as {target}. Say ‘open {key}’ anytime."
+            return Reply(msg, msg)
+        if lower_command in {"list voices", "available voices", "show voices"}:
+            voices = available_voices()
+            if not voices:
+                return Reply("No Piper voices found in .piper-voices.", "No Piper voices found.")
+            text = "Installed Piper voices:\n" + "\n".join(f"• {v}" for v in voices)
+            return Reply(text, f"You have {len(voices)} installed voice{'s' if len(voices) != 1 else ''}.")
+        if voice_match := re.fullmatch(r"(?:switch|change|set|use) voice(?: to)? (.+)", command, re.IGNORECASE):
+            query = voice_match[1].strip().casefold()
+            voices = available_voices()
+            matches = [v for v in voices if query in v.casefold()]
+            if not matches:
+                return Reply(f"No installed Piper voice matching “{voice_match[1].strip()}”.", "Voice not found.")
+            chosen = matches[0]
+            self.preferences.set("voice_model", chosen)
+            msg = f"Switched Piper voice to {chosen}."
+            return Reply(msg, msg)
+        if idx_match := re.fullmatch(r"index folder (.+)", command, re.IGNORECASE):
+            with checking() if checking is not None else nullcontext():
+                files_n, chunks_n = self.knowledge.index_folder(idx_match[1].strip(), cancel=cancel)
+            msg = f"Indexed {files_n} files ({chunks_n} passages) from {Path(idx_match[1].strip()).expanduser().name}."
+            return Reply(msg, msg)
+        if search_docs := re.fullmatch(r"search(?: my)? (?:docs|documents|folder)(?: for)? (.+)", command, re.IGNORECASE):
+            hits = self.knowledge.search(search_docs[1].strip(), limit=5)
+            if not hits:
+                return Reply("No matching excerpts found in the indexed folder.", "No matching excerpts found.")
+            text = "Matching excerpts:\n" + "\n".join(f"• {h.file_path} ({h.location}): {h.snippet[:160]}" for h in hits)
+            return Reply(text, f"Found {len(hits)} matching excerpt{'s' if len(hits) != 1 else ''}.")
+        if ask_docs := re.fullmatch(r"(?:ask(?: my)? (?:docs|documents)|query docs)\s+(.+)", command, re.IGNORECASE):
+            ollama = self.require_local("search indexed docs")
+            with checking() if checking is not None else nullcontext():
+                answer = self.knowledge.answer(ollama, ask_docs[1].strip())
+            return Reply(answer, short_speech(answer))
+        if lower_command in {"show clipboard history", "clipboard history", "recent copies"}:
+            if not self.preferences.get("clipboard_history"):
+                return Reply("Clipboard history is off. Enable it in Settings first.", "Clipboard history is off.")
+            items = self.clipboard_ring.items()
+            if not items:
+                return Reply("Clipboard history is empty.", "Clipboard history is empty.")
+            text = "Recent clipboard items:\n" + "\n".join(f"{i}. {item[:120]}" for i, item in enumerate(items, 1))
+            return Reply(text, f"You have {len(items)} recent clipboard item{'s' if len(items) != 1 else ''}.")
+        if clip_idx := re.fullmatch(
+            r"explain (?:clipboard item (\d+)|the (second|third|fourth|fifth)(?: to last)? thing i copied)",
+            lower_command,
+        ):
+            if not self.preferences.get("clipboard_history"):
+                return Reply("Clipboard history is off. Enable it in Settings first.", "Clipboard history is off.")
+            idx_map = {"second": 2, "third": 3, "fourth": 4, "fifth": 5}
+            idx = int(clip_idx[1]) if clip_idx[1] else idx_map[clip_idx[2]]
+            excerpt = self.clipboard_ring.get(idx)
+            if excerpt is None:
+                return Reply(f"No clipboard item at position {idx}.", f"No clipboard item at position {idx}.")
+            return self.explain_text(excerpt, cancel=cancel, spoken=spoken)
         if lower_command in {"list routines", "show routines", "my routines"}:
             items = self.routines.list()
             if not items:
@@ -430,6 +563,7 @@ class Assistant:
             self.history.clear()
             self.active_recap = None
             self.document_context = None
+            self.last_undo = None
             turn.draft = None
             self.confirmation.clear()
             msg = "Conversation history cleared."
@@ -478,6 +612,8 @@ class Assistant:
         if mem_match := re.fullmatch(r"remember(?: that)?\s+(?!to\b)(.+)", command, re.IGNORECASE):
             fact = mem_match[1].strip()
             added = self.memory.remember(fact)
+            if added:
+                self.last_undo = ("memory", fact)
             msg = f"I'll remember that: “{fact}”." if added else f"I already remember that: “{fact}”."
             return Reply(msg, msg)
         if lower_command in {"read my notes", "list notes", "show notes", "show my notes", "read notes"}:
@@ -520,7 +656,8 @@ class Assistant:
         ):
             note_text = note_match[1].strip()
             if note_text:
-                self.notes.add(note_text)
+                note_id = self.notes.add(note_text)
+                self.last_undo = ("note", note_id, note_text)
                 msg = f"I've saved that note: “{note_text}”."
                 return Reply(msg, msg)
         if command.casefold() == COPY_COMMAND:

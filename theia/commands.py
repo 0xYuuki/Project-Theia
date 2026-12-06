@@ -13,6 +13,7 @@ from pathlib import Path
 
 import psutil
 
+from theia.conversions import convert_reply, timezone_reply
 from theia.desktop import adjust_brightness, get_brightness, media_control, set_brightness
 from theia.preferences import DEFAULT_TIME_FORMAT
 
@@ -273,7 +274,7 @@ def normalize_command(message, *, preserve_case=False):
     return command.rstrip(".!? ")
 
 
-def local_reply(message, launcher=launch, *, preferences=None, recorded=False):
+def local_reply(message, launcher=launch, *, preferences=None, recorded=False, bookmarks=None):
     command = normalize_command(message)
     if preferences is not None:
         if command in {"what time format are you using", "what time format do you use"}:
@@ -305,8 +306,12 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False):
     if command.startswith("open "):
         app = re.sub(r"^(?:the|a|my)\s+", "", command[5:].strip())
         app = APP_ALIASES.get(app, app)
-        if recorded and app not in APPS and re.fullmatch(r"[a-z]+(?: [a-z]+)?", app):
-            candidates = get_close_matches(app.replace(" ", ""), APPS, cutoff=0.65)
+        if bookmarks is not None and app not in APPS:
+            if launched := bookmarks.launch(app):
+                return launched
+        extra = list(bookmarks.list().keys()) if bookmarks is not None else []
+        if recorded and app not in APPS and re.fullmatch(r"[a-z0-9]+(?: [a-z0-9]+)?", app):
+            candidates = get_close_matches(app.replace(" ", ""), [*APPS, *extra], cutoff=0.65)
             if len(candidates) == 1:
                 return f"Did you mean {candidates[0]}? Say ‘open {candidates[0]}’ to confirm."
             if candidates:
@@ -417,6 +422,11 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False):
         return adjust_brightness(-step)
     if match := re.fullmatch(r"set (?:the )?(?:screen )?brightness (?:to )?(\d{1,3})\s*(?:%|percent)?", command):
         return set_brightness(int(match[1]))
+    time_format = preferences.time_format if preferences is not None else DEFAULT_TIME_FORMAT
+    if tz_answer := timezone_reply(orig_command, time_format=time_format):
+        return tz_answer
+    if conv_answer := convert_reply(orig_command):
+        return conv_answer
     if math_answer := safe_math_reply(orig_command):
         return math_answer
     return None

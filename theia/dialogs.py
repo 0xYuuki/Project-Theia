@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
+from theia.audio import available_voices
 from theia.errors import AssistantError
 from theia.preferences import DEFAULTS
 from theia.reminders import format_due
@@ -44,6 +45,19 @@ class SettingsDialog(QDialog):
             row.addWidget(combo, 1)
             row.addWidget(reset)
             form.addRow(label, row)
+        voice_combo = QComboBox()
+        self.fields["voice_model"] = voice_combo
+        voice_combo.setProperty("preference", "voice_model")
+        voice_combo.setAccessibleName("Voice model")
+        voice_combo.addItem("Default", "default")
+        for voice in available_voices():
+            voice_combo.addItem(voice, voice)
+        current_voice = preferences.get("voice_model") or "default"
+        if voice_combo.findData(current_voice) < 0:
+            voice_combo.addItem(current_voice, current_voice)
+        voice_combo.setCurrentIndex(voice_combo.findData(current_voice))
+        voice_combo.activated.connect(self.change_value)
+        form.addRow("Voice model", voice_combo)
         for name, caption in (
             ("speak_by_default", "Speak replies on launch"),
             ("hands_free_startup", "Start hands-free listening on launch"),
@@ -51,6 +65,8 @@ class SettingsDialog(QDialog):
             ("streaming_speech", "Stream spoken AI replies"),
             ("minimize_to_tray", "Minimize to system tray on close"),
             ("online_skills", "Online weather & web lookup"),
+            ("clipboard_history", "Keep recent clipboard history (in memory)"),
+            ("system_alerts", "Low battery & high disk alerts"),
         ):
             toggle = QCheckBox(caption)
             toggle.setChecked(bool(preferences.get(name)))

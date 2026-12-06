@@ -77,7 +77,8 @@ class Reminders:
 
     def add(self, due, label, *, recurrence=""):
         with self.database(create=True) as db:
-            db.execute("INSERT INTO reminders(due, label, recurrence) VALUES (?, ?, ?)", (due, label, recurrence))
+            cur = db.execute("INSERT INTO reminders(due, label, recurrence) VALUES (?, ?, ?)", (due, label, recurrence))
+            return cur.lastrowid
 
     def pending(self):
         if not self.path.exists():

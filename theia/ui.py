@@ -1,9 +1,12 @@
 import inspect
+import os
+import time
 from html import escape
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 
+import psutil
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
@@ -20,6 +23,7 @@ from theia.clipboard import ClipboardReader
 from theia.commands import system_usage
 from theia.dialogs import RecapEditor, RecapsDialog, RemindersDialog, SettingsDialog
 from theia.errors import AssistantError, OperationCancelled
+from theia.ipc import TriggerServer
 from theia.live_transcript import PreviewDecoder, PreviewTake
 from theia.pacing import FileFeedback
 from theia.reminders import send_notification
@@ -27,6 +31,12 @@ from theia.wake import FOLLOW_UP_STATUS, WakeJob
 
 
 VOICE_PREVIEW = "Hi, I'm Theia. I'm ready when you are."
+
+
+def _voice_kwargs(assistant):
+    voice_name_fn = getattr(assistant, "voice_model_name", None)
+    voice_name = voice_name_fn() if callable(voice_name_fn) else None
+    return {"voice_name": voice_name} if voice_name else {}
 
 
 class JobSignals(QObject):
@@ -70,8 +80,9 @@ class Job(QRunnable):
         try:
             if self.cancel.is_set():
                 return
+            voice_kw = _voice_kwargs(self.assistant)
             if self.action == "announce_reminder":
-                speak(self.message, cancel=self.playback, length_scale=self.assistant.speaking_pace(""))
+                speak(self.message, cancel=self.playback, length_scale=self.assistant.speaking_pace(""), **voice_kw)
                 return
             if self.action == "draft_recap":
                 text = self.assistant.draft_recap()
@@ -95,7 +106,7 @@ class Job(QRunnable):
                 self.signals.attached.emit(name)
                 return
             if self.preview:
-                speak(VOICE_PREVIEW, cancel=self.playback, length_scale=self.assistant.speaking_pace(""))
+                speak(VOICE_PREVIEW, cancel=self.playback, length_scale=self.assistant.speaking_pace(""), **voice_kw)
                 return
             message = self.message
             prefs = getattr(self.assistant, "preferences", None)
@@ -119,7 +130,12 @@ class Job(QRunnable):
             if self.voice and prefs is not None and prefs.get("streaming_speech"):
                 kwargs["stream_speech"] = lambda chunks: (
                     self.signals.status.emit("Speaking"),
-                    speak_stream(chunks, cancel=self.playback, length_scale=self.assistant.speaking_pace(message)),
+                    speak_stream(
+                        chunks,
+                        cancel=self.playback,
+                        length_scale=self.assistant.speaking_pace(message),
+                        **voice_kw,
+                    ),
                 )
             answer = self.assistant.prepare_reply(
                 message, recorded=self.stop is not None or self.corrected, cancel=self.cancel,
@@ -133,7 +149,7 @@ class Job(QRunnable):
             self.signals.message.emit(NAME, answer.text)
             if (self.voice or reply_action == "voice_on") and reply_action not in ("voice_off", "streamed") and answer.speech:
                 self.signals.status.emit("Speaking")
-                speak(answer.speech, cancel=self.playback, length_scale=self.assistant.speaking_pace(message))
+                speak(answer.speech, cancel=self.playback, length_scale=self.assistant.speaking_pace(message), **voice_kw)
         except OperationCancelled:
             pass
         except AssistantError as error:
@@ -176,6 +192,8 @@ class Window(QMainWindow):
         self.closing = False
         self.force_quit = False
         self.tray = None
+        self.trigger_server = None
+        self.alert_cooldowns = {}
         self.last_heard = ""
         self.correcting = False
         self.reminders_dialog = None
@@ -249,6 +267,11 @@ class Window(QMainWindow):
         self.speak_shortcut = QShortcut(QKeySequence("Ctrl+M"), self)
         self.speak_shortcut.activated.connect(self.voice.toggle)
         self.setup_tray()
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.dataChanged.connect(self.record_clipboard_change)
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            self.setup_trigger_server()
         prefs = getattr(self.assistant, "preferences", None)
         if prefs is not None:
             if prefs.get("speak_by_default"):
@@ -290,6 +313,40 @@ class Window(QMainWindow):
     def quit_from_tray(self):
         self.force_quit = True
         self.close()
+
+    def setup_trigger_server(self, path=None):
+        """Start the local trigger IPC server for OS-wide hotkeys."""
+        if self.trigger_server is not None:
+            return
+        server = TriggerServer(self, path=path)
+        server.triggered.connect(self.handle_trigger)
+        try:
+            server.start()
+        except OSError:
+            return
+        self.trigger_server = server
+
+    def handle_trigger(self, command):
+        """Dispatch an external hotkey trigger command."""
+        if self.closing:
+            return
+        if command == "show":
+            self.restore_from_tray()
+        elif command == "toggle-record":
+            self.restore_from_tray()
+            self.toggle_record_shortcut()
+        elif command == "hands-free":
+            self.toggle_hands_free_shortcut()
+
+    def record_clipboard_change(self):
+        """Record copied text into the in-memory clipboard ring when opted in."""
+        prefs = getattr(self.assistant, "preferences", None)
+        ring = getattr(self.assistant, "clipboard_ring", None)
+        if prefs is None or ring is None or not prefs.get("clipboard_history"):
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            ring.push(clipboard.text())
 
     def toggle_record_shortcut(self):
         if self.mic.isEnabled():
@@ -498,9 +555,47 @@ class Window(QMainWindow):
         return card
 
     def update_metrics(self):
-        for (value, bar), usage in zip(self.metrics, system_usage()):
+        usage_values = system_usage()
+        for (value, bar), usage in zip(self.metrics, usage_values):
             value.setText(f"{usage:.0f}%")
             bar.setValue(round(usage))
+        self.check_system_alerts(usage_values[2] if len(usage_values) >= 3 else 0)
+
+    def check_system_alerts(self, disk_percent):
+        """Emit throttled proactive alerts for low unplugged battery and high disk usage."""
+        if self.closing:
+            return
+        prefs = getattr(self.assistant, "preferences", None)
+        if prefs is None or not prefs.get("system_alerts"):
+            return
+        now = time.monotonic()
+        cooldown = 1800.0
+        if disk_percent >= 92 and (
+            "disk" not in self.alert_cooldowns or now - self.alert_cooldowns["disk"] >= cooldown
+        ):
+            self.alert_cooldowns["disk"] = now
+            self._emit_system_alert(f"Disk space is getting low ({disk_percent:.0f}% used).")
+        try:
+            battery = psutil.sensors_battery()
+        except (OSError, NotImplementedError, AttributeError):
+            battery = None
+        if (
+            battery is not None
+            and not battery.power_plugged
+            and battery.percent < 15
+            and ("battery" not in self.alert_cooldowns or now - self.alert_cooldowns["battery"] >= cooldown)
+        ):
+            self.alert_cooldowns["battery"] = now
+            self._emit_system_alert(f"Battery is low ({battery.percent:.0f}% remaining, unplugged).")
+
+    def _emit_system_alert(self, message):
+        self.add_message("System", message)
+        if self.listener is not None and not self.listener.stop.is_set() and self.voice.isChecked():
+            self.listener.announcements.put(message)
+        try:
+            send_notification(message)
+        except Exception:
+            pass
 
     def show_settings(self):
         interruption = self.assistant.interruption
@@ -851,6 +946,9 @@ class Window(QMainWindow):
             self.centralWidget().setEnabled(False)
             event.ignore()
             return
+        if self.trigger_server is not None:
+            self.trigger_server.stop()
+            self.trigger_server = None
         if self.tray is not None:
             self.tray.hide()
         super().closeEvent(event)

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from contextlib import suppress
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -20,6 +21,9 @@ DEFAULTS = {
     "streaming_speech": False,
     "minimize_to_tray": False,
     "online_skills": False,
+    "clipboard_history": False,
+    "system_alerts": False,
+    "voice_model": "default",
 }
 OPTIONS = {
     "time_format": (12, 24),
@@ -32,7 +36,10 @@ OPTIONS = {
     "streaming_speech": (False, True),
     "minimize_to_tray": (False, True),
     "online_skills": (False, True),
+    "clipboard_history": (False, True),
+    "system_alerts": (False, True),
 }
+VALID_VOICE = re.compile(r"[a-zA-Z0-9_.-]{1,100}")
 
 
 class Preferences:
@@ -55,6 +62,8 @@ class Preferences:
     def get(self, name):
         default = DEFAULTS[name]
         value = self.read().get(name)
+        if name == "voice_model":
+            return value if isinstance(value, str) and VALID_VOICE.fullmatch(value) else default
         return value if type(value) is type(default) and value in OPTIONS[name] else default
 
     @property
@@ -65,7 +74,10 @@ class Preferences:
         self.set("time_format", value)
 
     def set(self, name, value):
-        if type(value) is not type(DEFAULTS[name]) or value not in OPTIONS[name]:
+        if name == "voice_model":
+            if not isinstance(value, str) or not VALID_VOICE.fullmatch(value):
+                raise ValueError(f"Invalid preference {name}")
+        elif type(value) is not type(DEFAULTS[name]) or value not in OPTIONS[name]:
             raise ValueError(f"Invalid preference {name}")
         with self.lock:
             values = self.read()

@@ -2,6 +2,11 @@ import os
 import re
 import shutil
 import subprocess
+from datetime import datetime
+from pathlib import Path
+
+from theia.errors import AssistantError
+from theia.vision import capture_screen_png
 
 
 def _clean_env():
@@ -338,3 +343,52 @@ def power_action(action):
         "reboot": "Restarting system.",
         "poweroff": "Shutting down system.",
     }[action]
+
+
+def check_services_reply():
+    """Check active status of safe, fixed user/desktop services via systemctl."""
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return "Service status check requires systemctl."
+    units = (
+        ("ollama", "user_or_system"),
+        ("pipewire", "user"),
+        ("wireplumber", "user"),
+        ("xdg-desktop-portal", "user"),
+    )
+    statuses = []
+    for unit, scope in units:
+        state = "inactive"
+        args = [systemctl, "--user", "is-active", unit]
+        try:
+            res = subprocess.run(
+                args, capture_output=True, text=True, timeout=2, env=_clean_env(),
+            )
+            state = res.stdout.strip() or ("active" if res.returncode == 0 else "inactive")
+        except (OSError, subprocess.SubprocessError):
+            state = "unknown"
+        if state != "active" and scope == "user_or_system":
+            try:
+                sys_res = subprocess.run(
+                    [systemctl, "is-active", unit],
+                    capture_output=True, text=True, timeout=2, env=_clean_env(),
+                )
+                if sys_res.returncode == 0:
+                    state = sys_res.stdout.strip() or "active"
+            except (OSError, subprocess.SubprocessError):
+                pass
+        statuses.append(f"{unit}: {state}")
+    return "Service status: " + ", ".join(statuses) + "."
+
+
+def save_screenshot_file(directory=None):
+    """Capture screen PNG using existing desktop helpers and save under ~/Pictures/Theia."""
+    png_bytes = capture_screen_png()
+    target_dir = Path(directory) if directory is not None else Path.home() / "Pictures" / "Theia"
+    try:
+        target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        out_path = target_dir / f"screenshot-{datetime.now():%Y%m%d-%H%M%S}.png"
+        out_path.write_bytes(png_bytes)
+    except OSError as error:
+        raise AssistantError(f"Couldn't save screenshot to {target_dir}.") from error
+    return out_path

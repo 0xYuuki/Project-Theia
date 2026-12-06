@@ -15,9 +15,10 @@ import psutil
 
 from theia.conversions import convert_reply, date_math_reply, timezone_reply
 from theia.desktop import (
-    adjust_brightness, bluetooth_control, color_scheme_control, get_brightness, lock_screen, media_control,
-    set_brightness, wifi_control,
+    adjust_brightness, bluetooth_control, check_services_reply, color_scheme_control, get_brightness, lock_screen,
+    media_control, save_screenshot_file, set_brightness, wifi_control,
 )
+from theia.devtools import devtools_reply
 from theia.preferences import DEFAULT_TIME_FORMAT
 
 
@@ -304,7 +305,11 @@ _HELP_TOPICS = {
     ),
     "voice": (
         "Voice controls: list voices, switch voice to ..., preview voice, speak replies, "
-        "hands-free mode, audio chimes, custom routines (create routine ...)."
+        "hands-free mode, audio chimes, custom routines (create routine ...), save speech: ...."
+    ),
+    "dev": (
+        "Developer utilities: generate uuid, generate password, base64 encode/decode ..., "
+        "sha256 ..., url encode/decode ..., check port 11434, check services, take screenshot."
     ),
 }
 
@@ -337,11 +342,14 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False, b
             "what time is it, what day is it, check volume, set volume to 50%, take a note: ..., "
             "add task ..., set a timer for 10 minutes, calculate 15% of 240, clear chat, "
             "or open firefox, files, terminal, calculator, editor, or settings. "
-            "Say 'help system', 'help tasks', 'help focus', 'help files', 'help clipboard', 'help voice', or 'help shortcuts' for more."
+            "Say 'help system', 'help tasks', 'help focus', 'help files', 'help clipboard', 'help dev', 'help voice', or 'help shortcuts' for more."
         )
-    if topic_match := re.fullmatch(r"help (?:with )?(system|tasks|todos|notes|reminders|files|docs|clipboard|focus|time|shortcuts|voice)", command):
+    if topic_match := re.fullmatch(
+        r"help (?:with )?(system|tasks|todos|notes|reminders|files|docs|clipboard|focus|time|shortcuts|voice|dev|tools|coding)",
+        command,
+    ):
         topic = topic_match[1]
-        alias = {"todos": "tasks", "notes": "tasks", "reminders": "tasks", "docs": "files", "time": "focus"}.get(topic, topic)
+        alias = {"todos": "tasks", "notes": "tasks", "reminders": "tasks", "docs": "files", "time": "focus", "tools": "dev", "coding": "dev"}.get(topic, topic)
         return _HELP_TOPICS[alias]
     if command.startswith("open "):
         app = re.sub(r"^(?:the|a|my)\s+", "", command[5:].strip())
@@ -482,6 +490,11 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False, b
         return color_scheme_control("toggle")
     if command in {"lock screen", "lock my screen", "lock computer", "lock my pc"}:
         return lock_screen()
+    if command in {"check services", "service status", "services", "check local services"}:
+        return check_services_reply()
+    if command in {"take screenshot", "save screenshot", "screenshot", "capture screenshot"}:
+        out_path = save_screenshot_file()
+        return f"Saved screenshot to {out_path}."
     time_format = preferences.time_format if preferences is not None else DEFAULT_TIME_FORMAT
     if tz_answer := timezone_reply(orig_command, time_format=time_format):
         return tz_answer
@@ -489,6 +502,8 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False, b
         return conv_answer
     if date_answer := date_math_reply(orig_command):
         return date_answer
+    if dev_answer := devtools_reply(orig_command):
+        return dev_answer
     if math_answer := safe_math_reply(orig_command):
         return math_answer
     return None

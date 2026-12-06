@@ -24,6 +24,7 @@ DEFAULTS = {
     "clipboard_history": False,
     "system_alerts": False,
     "briefing_on_launch": False,
+    "always_on_top": False,
     "voice_model": "default",
 }
 OPTIONS = {
@@ -40,6 +41,7 @@ OPTIONS = {
     "clipboard_history": (False, True),
     "system_alerts": (False, True),
     "briefing_on_launch": (False, True),
+    "always_on_top": (False, True),
 }
 VALID_VOICE = re.compile(r"[a-zA-Z0-9_.-]{1,100}")
 

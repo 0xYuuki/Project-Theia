@@ -284,7 +284,20 @@ class Window(QMainWindow):
                 self.hands_free.setChecked(True)
             if prefs.get("briefing_on_launch") and hasattr(self.assistant, "daily_briefing"):
                 QTimer.singleShot(0, self.show_launch_briefing)
+            if prefs.get("always_on_top"):
+                self.apply_always_on_top(enabled=True)
         self.entry.setFocus()
+
+    def apply_always_on_top(self, *, enabled=None):
+        prefs = getattr(self.assistant, "preferences", None)
+        if enabled is None:
+            enabled = bool(prefs is not None and prefs.get("always_on_top"))
+        was_visible = self.isVisible()
+        current = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        if current != enabled:
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, enabled)
+            if was_visible:
+                self.show()
 
     def show_launch_briefing(self):
         if self.closing or not hasattr(self.assistant, "daily_briefing"):
@@ -399,6 +412,10 @@ class Window(QMainWindow):
             self.transcript.clear()
         elif action == "open_palette":
             self.open_command_palette()
+        elif action == "pin_window":
+            self.apply_always_on_top(enabled=True)
+        elif action == "unpin_window":
+            self.apply_always_on_top(enabled=False)
 
     def clear_chat(self):
         if self.closing:
@@ -637,6 +654,7 @@ class Window(QMainWindow):
         dialog.exec()
         action = dialog.audio_action
         dialog.deleteLater()
+        self.apply_always_on_top()
         if action == "disable":
             interruption.disable()
             if self.listener is not None:

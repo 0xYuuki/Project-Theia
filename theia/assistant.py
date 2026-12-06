@@ -11,11 +11,14 @@ from dotenv import dotenv_values
 from openai import APIError, OpenAI, RateLimitError
 
 from theia import NAME
-from theia.audio import available_voices
+from theia.audio import available_voices, render_speech
 from theia.bookmarks import Bookmarks
 from theia.clipboard import ClipboardRing, clean_clipboard_url, clipboard_stats_reply, format_clipboard_json
 from theia.commands import local_reply, normalize_command, set_pipewire_mute
 from theia.desktop import media_control, power_action
+from theia.devtools import (
+    base64_decode_text, base64_encode_text, generate_password_text, generate_uuid_text, hash_text,
+)
 from theia.documents import Document
 from theia.errors import AssistantError, OperationCancelled
 from theia.focus import FocusLog
@@ -278,6 +281,28 @@ class Assistant:
             out_path.write_text("\n".join(lines), encoding="utf-8")
         except OSError as error:
             raise AssistantError(f"Couldn't save chat transcript to {target_dir}.") from error
+        return out_path
+
+    def export_speech_wav(self, text, directory=None):
+        """Render text with Piper TTS and save to a local .wav file without playing."""
+        clean = (text or "").strip()
+        if not clean:
+            raise AssistantError("Provide text to convert to speech audio.")
+        voice = self.voice_model_name()
+        wav_bytes = (
+            render_speech(clean, length_scale=self.speaking_pace(""))
+            if voice is None
+            else render_speech(clean, length_scale=self.speaking_pace(""), voice_name=voice)
+        )
+        if not wav_bytes:
+            raise AssistantError("Piper produced no audio for that text.")
+        target_dir = Path(directory) if directory is not None else Path.home() / "Documents" / "Theia"
+        try:
+            target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            out_path = target_dir / f"theia-voice-{datetime.now():%Y%m%d-%H%M%S}.wav"
+            out_path.write_bytes(wav_bytes)
+        except OSError as error:
+            raise AssistantError(f"Couldn't save speech audio to {target_dir}.") from error
         return out_path
 
     def draft_recap(self):
@@ -585,6 +610,56 @@ class Assistant:
             path = self.export_chat()
             msg = f"Saved chat transcript to {path}."
             return Reply(msg, "Saved chat transcript.")
+        if lower_command in {"generate uuid", "new uuid", "create uuid", "uuid"}:
+            val = generate_uuid_text()
+            if self.write_clipboard is not None:
+                self.write_clipboard(val, cancel)
+                return Reply(f"Generated UUID (copied): {val}", "Generated UUID and copied it to clipboard.")
+            return Reply(f"Generated UUID: {val}", "Generated a new UUID.")
+        if pw_match := re.fullmatch(r"(?:generate|create|new) password(?:\s+(\d{1,2}))?", lower_command):
+            pw_len = int(pw_match[1]) if pw_match[1] else 16
+            secret = generate_password_text(pw_len)
+            if self.write_clipboard is not None:
+                self.write_clipboard(secret, cancel)
+                return Reply(
+                    f"Generated {len(secret)}-char password (copied to clipboard): {secret}",
+                    f"Generated a {len(secret)}-character password and copied it to clipboard.",
+                )
+            return Reply(f"Generated {len(secret)}-char password: {secret}", "Generated password.")
+        if lower_command in {"base64 encode clipboard", "encode clipboard base64"}:
+            clip = self.read_clipboard(cancel) if self.read_clipboard is not None else ""
+            if not clip.strip():
+                raise AssistantError("Your clipboard is empty.")
+            encoded = base64_encode_text(clip)
+            if self.write_clipboard is not None:
+                self.write_clipboard(encoded, cancel)
+            return Reply(f"Base64 (clipboard): {encoded}", "Base64 encoded clipboard.")
+        if lower_command in {"base64 decode clipboard", "decode clipboard base64"}:
+            clip = self.read_clipboard(cancel) if self.read_clipboard is not None else ""
+            decoded = base64_decode_text(clip)
+            if self.write_clipboard is not None:
+                self.write_clipboard(decoded, cancel)
+            return Reply(f"Decoded (clipboard): {decoded}", "Decoded Base64 from clipboard.")
+        if hash_clip := re.fullmatch(r"(sha256|md5|hash) clipboard|(?:sha256|md5) hash of clipboard", lower_command):
+            algo = "sha256" if not hash_clip[1] or hash_clip[1] == "hash" else hash_clip[1]
+            clip = self.read_clipboard(cancel) if self.read_clipboard is not None else ""
+            if not clip:
+                raise AssistantError("Your clipboard is empty.")
+            digest = hash_text(algo, clip)
+            return Reply(f"{algo.upper()} (clipboard): {digest}", f"Computed {algo.upper()} hash of clipboard.")
+        if lower_command in {"read clipboard to wav", "export clipboard audio", "save clipboard audio"}:
+            clip = self.read_clipboard(cancel) if self.read_clipboard is not None else ""
+            wav_path = self.export_speech_wav(clip)
+            return Reply(f"Saved speech audio to {wav_path}.", "Saved speech audio.")
+        if wav_match := re.fullmatch(r"(?:save speech|export audio|render speech)[: ]+(.+)", command, re.IGNORECASE):
+            wav_path = self.export_speech_wav(wav_match[1])
+            return Reply(f"Saved speech audio to {wav_path}.", "Saved speech audio.")
+        if lower_command in {"pin window", "always on top", "enable always on top", "keep window on top"}:
+            self.preferences.set("always_on_top", True)
+            return Reply("Window pinned always on top.", "Window pinned on top.", action="pin_window")
+        if lower_command in {"unpin window", "disable always on top", "turn off always on top"}:
+            self.preferences.set("always_on_top", False)
+            return Reply("Window unpinned.", "Window unpinned.", action="unpin_window")
         if lower_command in {"open command palette", "command palette"}:
             return Reply("Opening command palette.", "", action="open_palette")
         if lower_command in {"start stopwatch", "reset stopwatch"}:

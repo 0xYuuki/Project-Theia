@@ -68,6 +68,7 @@ class SettingsDialog(QDialog):
             ("clipboard_history", "Keep recent clipboard history (in memory)"),
             ("system_alerts", "Low battery & high disk alerts"),
             ("briefing_on_launch", "Daily briefing on launch"),
+            ("always_on_top", "Keep window always on top"),
         ):
             toggle = QCheckBox(caption)
             toggle.setChecked(bool(preferences.get(name)))
@@ -325,8 +326,14 @@ class CommandPaletteDialog(QDialog):
         ("Stop stopwatch", "stop stopwatch"),
         ("Check CPU, RAM & disk / processes", "top processes"),
         ("Check Wi-Fi", "check wifi"),
+        ("Check local services", "check services"),
         ("Toggle dark mode", "toggle dark mode"),
         ("Lock screen", "lock screen"),
+        ("Take screenshot", "take screenshot"),
+        ("Pin / unpin window on top", "pin window"),
+        ("Generate UUID", "generate uuid"),
+        ("Generate password", "generate password"),
+        ("Save speech to WAV…", "save speech: "),
         ("List bookmarks", "list bookmarks"),
         ("List routines", "list routines"),
         ("List Piper voices", "list voices"),

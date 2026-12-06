@@ -134,15 +134,9 @@ class Job(QRunnable):
 def make_card():
     frame = QFrame(objectName="card")
     layout = QVBoxLayout(frame)
-    layout.setContentsMargins(18, 16, 18, 16)
-    layout.setSpacing(11)
+    layout.setContentsMargins(16, 14, 16, 14)
+    layout.setSpacing(10)
     return frame, layout
-
-
-def separator():
-    line = QFrame(objectName="separator")
-    line.setFixedHeight(1)
-    return line
 
 
 class Window(QMainWindow):
@@ -166,48 +160,48 @@ class Window(QMainWindow):
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.setWindowTitle(NAME)
-        self.resize(1100, 700)
-        self.setMinimumSize(720, 650)
+        self.resize(980, 650)
+        self.setMinimumSize(680, 560)
         self.setAcceptDrops(True)
 
         root = QWidget(objectName="root")
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(23, 19, 23, 23)
-        layout.setSpacing(17)
+        layout.setContentsMargins(18, 16, 18, 18)
+        layout.setSpacing(12)
 
         header = QHBoxLayout()
         header.setSpacing(10)
         header.addWidget(BrandMark())
         header.addWidget(QLabel(NAME, objectName="brand"))
+        header.addWidget(QLabel(assistant.chat_status.upper(), objectName="chatMode"))
         header.addStretch()
-        header.addWidget(QLabel(assistant.chat_status, objectName="chatMode"))
-        saved = QPushButton("Saved conversations")
-        saved.clicked.connect(self.show_recaps)
-        header.addWidget(saved)
-        reminders = QPushButton("Reminders")
-        reminders.clicked.connect(self.show_reminders)
-        header.addWidget(reminders)
-        settings = QPushButton("Settings")
-        settings.clicked.connect(self.show_settings)
-        header.addWidget(settings)
+        for label, handler in (
+            ("Recaps", self.show_recaps),
+            ("Reminders", self.show_reminders),
+            ("Settings", self.show_settings),
+        ):
+            nav = QPushButton(label)
+            nav.setProperty("variant", "ghost")
+            nav.clicked.connect(handler)
+            header.addWidget(nav)
         layout.addLayout(header)
 
         body = QHBoxLayout()
-        body.setSpacing(16)
+        body.setSpacing(12)
         body.addWidget(self.conversation_card(), 1)
         sidebar = QVBoxLayout()
         sidebar.setContentsMargins(0, 0, 0, 0)
-        sidebar.setSpacing(14)
+        sidebar.setSpacing(12)
         sidebar.addWidget(self.voice_card(), 1)
         sidebar.addWidget(self.metrics_card())
         side = QWidget()
-        side.setFixedWidth(293)
+        side.setFixedWidth(272)
         side.setLayout(sidebar)
         body.addWidget(side)
         layout.addLayout(body, 1)
 
-        self.add_message(NAME, "Hi, I'm Theia. Type a command, press Record, or turn on hands-free listening.")
+        self.add_message(NAME, "Online. Ready for voice or text commands.")
         self.monitor = QTimer(self)
         self.monitor.timeout.connect(self.update_metrics)
         self.monitor.timeout.connect(self.check_reminders)
@@ -248,8 +242,7 @@ class Window(QMainWindow):
 
     def conversation_card(self):
         card, chat = make_card()
-        chat.addWidget(QLabel("Conversation", objectName="heading"))
-        chat.addWidget(separator())
+        chat.setSpacing(8)
 
         self.transcript = QTextBrowser(objectName="transcript")
         self.transcript.setAcceptDrops(False)
@@ -257,47 +250,42 @@ class Window(QMainWindow):
         self.transcript.document().setDocumentMargin(4)
         chat.addWidget(self.transcript, 1)
 
-        quick = QHBoxLayout()
-        quick.setSpacing(7)
-        self.shortcuts = []
-        for label, command in (
-            ("Check CPU", "check CPU"), ("Check memory", "check memory"), ("Commands", "help"),
-        ):
-            button = QPushButton(label)
-            button.setProperty("command", command)
-            button.clicked.connect(self.send_shortcut)
-            self.shortcuts.append(button)
-            quick.addWidget(button)
-        quick.addStretch()
-        chat.addLayout(quick)
-
         attachment = QHBoxLayout()
-        self.attach_button = QPushButton("Attach file")
+        attachment.setSpacing(6)
+        self.attach_button = QPushButton("+ File")
+        self.attach_button.setProperty("variant", "micro")
+        self.attach_button.setToolTip("Attach a local PDF, TXT, or Markdown file")
         self.attach_button.clicked.connect(self.choose_attachment)
-        self.file_label = QLabel()
+        self.file_label = QLabel(objectName="muted")
         self.file_label.setTextFormat(Qt.TextFormat.PlainText)
         self.file_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.remove_file = QPushButton("Remove file")
+        self.remove_file = QPushButton("×")
+        self.remove_file.setProperty("variant", "micro")
+        self.remove_file.setToolTip("Remove attached file")
         self.remove_file.clicked.connect(self.detach_file)
         self.remove_file.hide()
         attachment.addWidget(self.attach_button)
         attachment.addWidget(self.file_label, 1)
         attachment.addWidget(self.remove_file)
-        self.explain_copy = QPushButton("Explain copied text")
+        self.explain_copy = QPushButton("Clipboard")
+        self.explain_copy.setProperty("variant", "micro")
+        self.explain_copy.setToolTip("Explain text currently in the clipboard")
         self.explain_copy.clicked.connect(self.explain_copied_text)
         attachment.addWidget(self.explain_copy)
         chat.addLayout(attachment)
 
         composer = QHBoxLayout()
+        composer.setSpacing(8)
         self.entry = QLineEdit()
         self.entry.setAcceptDrops(False)
-        self.entry.setPlaceholderText(f"Message {NAME}…")
+        self.entry.setPlaceholderText(f"Ask or command {NAME}…")
         self.entry.setAccessibleName("Message")
         self.entry.setMaxLength(4000)
         self.entry.returnPressed.connect(self.submit)
         self.send = QPushButton("Send", objectName="send")
         self.send.clicked.connect(self.submit)
-        self.cancel_edit = QPushButton("Cancel edit")
+        self.cancel_edit = QPushButton("Cancel")
+        self.cancel_edit.setProperty("variant", "micro")
         self.cancel_edit.clicked.connect(self.cancel_correction)
         self.cancel_edit.hide()
         composer.addWidget(self.entry, 1)
@@ -308,9 +296,9 @@ class Window(QMainWindow):
 
     def voice_card(self):
         card, voice = make_card()
-        voice.setSpacing(9)
+        voice.setSpacing(8)
         heading = QHBoxLayout()
-        heading.addWidget(QLabel("Voice", objectName="heading"))
+        heading.addWidget(QLabel("VOICE", objectName="heading"))
         heading.addStretch()
         self.status = QLabel("Ready", objectName="status", alignment=Qt.AlignmentFlag.AlignRight)
         heading.addWidget(self.status)
@@ -320,16 +308,17 @@ class Window(QMainWindow):
         voice.addWidget(self.core, 1)
 
         available = not self.assistant.voice_unavailable_reason
-        voice_mode = "Offline transcription" if self.assistant.voice_backend == "whisper" else "OpenAI transcription"
-        self.voice_mode = voice_mode if available else "Microphone unavailable"
+        self.voice_mode = "" if available else "Mic offline"
         self.voice_caption = QLabel(self.voice_mode, objectName="muted")
         self.voice_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.voice_caption.setToolTip(self.assistant.voice_unavailable_reason)
+        self.voice_caption.setVisible(not available)
         voice.addWidget(self.voice_caption)
 
         heard = QHBoxLayout()
         self.heard_label = QLabel("Last heard", objectName="muted")
-        self.edit_heard = QPushButton("Edit and resend")
+        self.edit_heard = QPushButton("Edit")
+        self.edit_heard.setProperty("variant", "micro")
         self.edit_heard.setEnabled(False)
         self.edit_heard.clicked.connect(self.correct_transcript)
         heard.addWidget(self.heard_label, 1)
@@ -339,11 +328,11 @@ class Window(QMainWindow):
         self.heard_text.setAcceptDrops(False)
         self.heard_text.setReadOnly(True)
         self.heard_text.setAccessibleName("Voice transcript")
-        self.heard_text.setPlaceholderText("Your speech will appear here.")
-        self.heard_text.setFixedHeight(58)
+        self.heard_text.setPlaceholderText("Speech transcript…")
+        self.heard_text.setFixedHeight(44)
         voice.addWidget(self.heard_text)
 
-        self.mic = QPushButton("Record (5 s)", objectName="record")
+        self.mic = QPushButton("Record", objectName="record")
         self.mic.setEnabled(available)
         self.mic.setToolTip(
             self.assistant.voice_unavailable_reason
@@ -352,7 +341,7 @@ class Window(QMainWindow):
         self.mic.clicked.connect(self.microphone)
         voice.addWidget(self.mic)
 
-        self.hands_free = QCheckBox("Hands-free listening")
+        self.hands_free = QCheckBox("Hands-free")
         self.hands_free.setEnabled(available and self.assistant.voice_backend == "whisper")
         self.hands_free.setToolTip(
             "Say Hey Theia, Hello Theia, or Hi Theia. Audio stays on this computer."
@@ -363,16 +352,19 @@ class Window(QMainWindow):
         voice.addWidget(self.hands_free)
 
         controls = QHBoxLayout()
-        self.voice = QCheckBox("Speak replies")
+        self.voice = QCheckBox("Speak")
         self.voice.toggled.connect(self.update_listener_voice)
-        self.preview = QPushButton("Preview voice")
+        self.preview = QPushButton("Preview")
+        self.preview.setProperty("variant", "micro")
         self.preview.clicked.connect(self.preview_voice)
         controls.addWidget(self.voice)
         controls.addStretch()
         controls.addWidget(self.preview)
         voice.addLayout(controls)
-        self.stop_voice = QPushButton("Stop speaking")
+
+        self.stop_voice = QPushButton("Stop speaking", objectName="stopVoice")
         self.stop_voice.setEnabled(False)
+        self.stop_voice.setVisible(False)
         self.stop_voice.setToolTip("Ctrl+Shift+S")
         self.stop_voice.setShortcut(QKeySequence("Ctrl+Shift+S"))
         self.stop_voice.clicked.connect(self.stop_speaking)
@@ -381,22 +373,28 @@ class Window(QMainWindow):
 
     def metrics_card(self):
         card, metrics = make_card()
-        metrics.setSpacing(8)
-        metrics.addWidget(QLabel("System monitor", objectName="heading"))
+        metrics.setContentsMargins(14, 10, 14, 12)
+        metrics.setSpacing(6)
+        grid = QHBoxLayout()
+        grid.setSpacing(12)
         self.metrics = []
-        for name, description in (("CPU", "CPU"), ("RAM", "Memory"), ("Disk", "Disk")):
+        for name, description in (("CPU", "CPU"), ("RAM", "RAM"), ("Disk", "DISK")):
+            col = QVBoxLayout()
+            col.setSpacing(4)
             row = QHBoxLayout()
             row.addWidget(QLabel(description, objectName="metricName"))
             row.addStretch()
             value = QLabel(objectName="metricValue")
             row.addWidget(value)
-            metrics.addLayout(row)
+            col.addLayout(row)
             bar = QProgressBar(objectName=name)
             bar.setTextVisible(False)
             bar.setAccessibleName(description + " usage")
-            bar.setFixedHeight(6)
-            metrics.addWidget(bar)
+            bar.setFixedHeight(3)
+            col.addWidget(bar)
+            grid.addLayout(col, 1)
             self.metrics.append((value, bar))
+        metrics.addLayout(grid)
         return card
 
     def update_metrics(self):
@@ -514,12 +512,12 @@ class Window(QMainWindow):
     def add_message(self, sender, text):
         if self.closing:
             return
-        colors = {"You": "#a4e1e0", NAME: "#c7b8ff", "System": "#ffc999"}
-        sender_color = colors.get(sender, "#d8daf2")
+        colors = {"You": "#5eead4", NAME: "#a78bfa", "System": "#fbbf24"}
+        sender_color = colors.get(sender, "#94a3b8")
         safe_text = escape(text).replace("\n", "<br>")
         self.transcript.append(
-            f'<p style="margin:8px 0 14px; line-height:145%">'
-            f'<span style="color:{sender_color}; font-weight:700">{sender}</span>'
+            f'<p style="margin:6px 0 12px; line-height:145%">'
+            f'<span style="color:{sender_color}; font-size:11px; font-weight:700; letter-spacing:0.6px">{escape(sender)}</span>'
             f'<br>{safe_text}</p>'
         )
         scroll = self.transcript.verticalScrollBar()
@@ -568,9 +566,6 @@ class Window(QMainWindow):
             self.add_message("You", message)
             self.start_job(message, None, corrected=corrected)
 
-    def send_shortcut(self):
-        self.send_message(self.sender().property("command"))
-
     def microphone(self):
         if self.job is None:
             self.start_job("", Event())
@@ -588,6 +583,7 @@ class Window(QMainWindow):
             if job is not None:
                 job.stop_speaking()
             self.stop_voice.setEnabled(False)
+            self.stop_voice.setVisible(False)
 
     def start_job(self, message, stop, *, preview=False, corrected=False, attachment=None, action=None):
         if self.listener is not None:
@@ -613,7 +609,7 @@ class Window(QMainWindow):
         self.pool.start(self.job)
 
     def set_busy(self, busy):
-        for button in (self.send, self.preview, self.attach_button, self.remove_file, self.explain_copy, *self.shortcuts):
+        for button in (self.send, self.preview, self.attach_button, self.remove_file, self.explain_copy):
             button.setEnabled(not busy)
 
     def set_status(self, status):
@@ -626,21 +622,21 @@ class Window(QMainWindow):
             self.show_voice_text("Last heard", self.last_heard)
         elif status == "Transcribing" and self.heard_label.text() == "Hearing you":
             self.heard_label.setText("Finishing transcript…")
-        caption = {
-            "Waiting for wake phrase": "Say “Hey Theia”",
-            FOLLOW_UP_STATUS: "Ask your next question",
-        }.get(status, self.voice_mode)
-        self.voice_caption.setText(caption)
+        unavailable = self.assistant.voice_unavailable_reason
+        self.voice_caption.setText("Mic offline" if unavailable else "")
+        self.voice_caption.setVisible(bool(unavailable))
+        self.voice_caption.setToolTip(unavailable)
         self.core.active = status != "Ready"
         self.status.setText(status)
         self.status.setProperty("active", status != "Ready")
         self.status.style().polish(self.status)
-        self.stop_voice.setEnabled(status == "Speaking" or status.startswith("Sound check ·"))
+        can_stop = status == "Speaking" or status.startswith("Sound check ·")
+        self.stop_voice.setEnabled(can_stop)
+        self.stop_voice.setVisible(can_stop)
         recording = status == "Recording"
-        unavailable = self.assistant.voice_unavailable_reason
         self.mic.setEnabled(recording or (idle and not unavailable))
         self.mic.setToolTip(unavailable or "Start recording a command. Click again to finish early.")
-        self.mic.setText("Stop recording" if recording else "Record (5 s)")
+        self.mic.setText("Stop" if recording else "Record")
         self.mic.setProperty("recording", recording)
         self.mic.style().polish(self.mic)
 

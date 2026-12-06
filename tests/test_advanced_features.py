@@ -304,5 +304,13 @@ class AdvancedFeatureTests(unittest.TestCase):
         self.assertIn("Conversation cleared.", window.transcript.toPlainText())
         self.assertEqual(self.assistant.history, [])
 
+        # Minimalist UI: stop_voice is hidden when idle and visible during speech.
+        self.assertFalse(window.stop_voice.isVisible())
+        window.set_status("Speaking")
+        self.assertTrue(window.stop_voice.isEnabled())
+        self.assertFalse(window.stop_voice.isHidden())
+        window.set_status("Ready")
+        self.assertTrue(window.stop_voice.isHidden())
+
         window.handle_escape()
 

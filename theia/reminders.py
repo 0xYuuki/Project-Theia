@@ -29,11 +29,31 @@ class Reminder:
     id: int
     due: float
     label: str
+    recurrence: str = ""
+
+
+def next_occurrence(due, recurrence, now=None):
+    now = time.time() if now is None else now
+    dt = datetime.fromtimestamp(due)
+    while True:
+        if recurrence == "daily":
+            dt += timedelta(days=1)
+        elif recurrence == "weekdays":
+            dt += timedelta(days=1)
+            while dt.weekday() >= 5:
+                dt += timedelta(days=1)
+        elif recurrence == "weekly":
+            dt += timedelta(weeks=1)
+        else:
+            return None
+        if dt.timestamp() > now:
+            return dt.timestamp()
 
 
 class Reminders:
     def __init__(self, path):
         self.path = Path(path)
+        self.last_fired = None
 
     @contextmanager
     def database(self, *, create=False):
@@ -45,21 +65,25 @@ class Reminders:
                 if create:
                     connection.execute(
                         "CREATE TABLE IF NOT EXISTS reminders("
-                        "id INTEGER PRIMARY KEY AUTOINCREMENT, due REAL NOT NULL, label TEXT NOT NULL)"
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, due REAL NOT NULL, "
+                        "label TEXT NOT NULL, recurrence TEXT NOT NULL DEFAULT '')"
                     )
+                cols = {row[1] for row in connection.execute("PRAGMA table_info(reminders)").fetchall()}
+                if "recurrence" not in cols:
+                    connection.execute("ALTER TABLE reminders ADD COLUMN recurrence TEXT NOT NULL DEFAULT ''")
                 yield connection
         except (OSError, sqlite3.Error) as error:
             raise AssistantError("Theia couldn't access the local reminders. Check the configuration folder.") from error
 
-    def add(self, due, label):
+    def add(self, due, label, *, recurrence=""):
         with self.database(create=True) as db:
-            db.execute("INSERT INTO reminders(due, label) VALUES (?, ?)", (due, label))
+            db.execute("INSERT INTO reminders(due, label, recurrence) VALUES (?, ?, ?)", (due, label, recurrence))
 
     def pending(self):
         if not self.path.exists():
             return []
         with self.database() as db:
-            rows = db.execute("SELECT id, due, label FROM reminders ORDER BY due, id").fetchall()
+            rows = db.execute("SELECT id, due, label, recurrence FROM reminders ORDER BY due, id").fetchall()
         return [Reminder(*row) for row in rows]
 
     def cancel(self, reminder_id):
@@ -74,7 +98,7 @@ class Reminders:
         if not term or not self.path.exists():
             return []
         with self.database() as db:
-            rows = db.execute("SELECT id, due, label FROM reminders ORDER BY due, id").fetchall()
+            rows = db.execute("SELECT id, due, label, recurrence FROM reminders ORDER BY due, id").fetchall()
             matches = [
                 Reminder(*row) for row in rows
                 if term in row[2].casefold() or (alt and alt in row[2].casefold())
@@ -88,7 +112,7 @@ class Reminders:
         if not self.path.exists():
             return None
         with self.database() as db:
-            row = db.execute("SELECT id, due, label FROM reminders ORDER BY id DESC LIMIT 1").fetchone()
+            row = db.execute("SELECT id, due, label, recurrence FROM reminders ORDER BY id DESC LIMIT 1").fetchone()
             if row is None:
                 return None
             db.execute("DELETE FROM reminders WHERE id = ?", (row[0],))
@@ -105,8 +129,31 @@ class Reminders:
             return []
         now = time.time() if now is None else now
         with self.database() as db:
-            rows = db.execute("DELETE FROM reminders WHERE due <= ? RETURNING id, due, label", (now,)).fetchall()
-        return sorted((Reminder(*row) for row in rows), key=lambda item: (item.due, item.id))
+            rows = db.execute(
+                "DELETE FROM reminders WHERE due <= ? RETURNING id, due, label, recurrence",
+                (now,),
+            ).fetchall()
+            items = sorted((Reminder(*row) for row in rows), key=lambda item: (item.due, item.id))
+            for item in items:
+                if item.recurrence:
+                    nxt = next_occurrence(item.due, item.recurrence, now=now)
+                    if nxt is not None:
+                        db.execute(
+                            "INSERT INTO reminders(due, label, recurrence) VALUES (?, ?, ?)",
+                            (nxt, item.label, item.recurrence),
+                        )
+        if items:
+            self.last_fired = items[-1]
+        return items
+
+    def snooze_last(self, minutes=10, *, now=None):
+        if self.last_fired is None:
+            return None
+        now = time.time() if now is None else now
+        due = now + max(1, minutes) * 60
+        label = self.last_fired.label
+        self.add(due, label)
+        return Reminder(0, due, label)
 
 
 def format_due(timestamp, time_format):
@@ -148,6 +195,10 @@ def next_clock_time(text, now):
 
 SET_TIMER = re.compile(r"set (?:a )?timer(?: for (.+))?", re.IGNORECASE)
 REMIND = re.compile(r"remind me(?: (.+))?", re.IGNORECASE)
+RECURRING = re.compile(
+    r"every (day|daily|weekday|weekdays|week|weekly) (at .+?)(?: to (.{1,240}))?",
+    re.IGNORECASE,
+)
 WHEN = re.compile(r"(at|in) (.+?)(?: to (.{1,240}))?", re.IGNORECASE)
 INVERTED_WHEN = re.compile(r"to (.{1,240})\s+(at|in)\s+(.+)", re.IGNORECASE)
 PERIOD = r"[ap]\.?\s*m\.?"
@@ -182,6 +233,7 @@ class ReminderDraft:
     label: str = ""
     missing: str = ""
     expires: float = 0.0
+    recurrence: str = ""
 
 
 class ReminderTurn:
@@ -233,19 +285,41 @@ class ReminderTurn:
                 if len(removed) == 1:
                     return f"Cancelled reminder: {removed[0].label}."
                 return f"Cancelled {len(removed)} matching reminders."
+        if snooze_match := re.fullmatch(r"snooze(?:\s+(?:for\s+)?(.+))?", lower):
+            mins = 10
+            if snooze_match[1]:
+                secs = duration_seconds(snooze_match[1])
+                if secs:
+                    mins = max(1, round(secs / 60))
+                else:
+                    return "Say snooze or snooze for 10 minutes."
+            snoozed = reminders.snooze_last(mins, now=now)
+            if snoozed is None:
+                return "There is no recent reminder to snooze."
+            return f"Snoozed {snoozed.label} until {format_due(snoozed.due, time_format)}."
         if timer := SET_TIMER.fullmatch(command):
             draft = ReminderDraft("timer", when=timer[1] or "")
         elif reminder := REMIND.fullmatch(command):
             draft = ReminderDraft("reminder")
-            if request := WHEN.fullmatch(reminder[1] or ""):
+            body = reminder[1] or ""
+            if rec := RECURRING.fullmatch(body):
+                freq = rec[1].casefold()
+                draft.recurrence = (
+                    "daily" if freq in {"day", "daily"}
+                    else "weekdays" if freq.startswith("weekday")
+                    else "weekly"
+                )
+                draft.when = rec[2]
+                draft.label = rec[3] or ""
+            elif request := WHEN.fullmatch(body):
                 draft.when = f"{request[1]} {request[2]}"
                 draft.label = request[3] or ""
-            elif reminder[1] and (inv := INVERTED_WHEN.fullmatch(reminder[1])) and _is_plausible_when(inv[2], inv[3]):
+            elif body and (inv := INVERTED_WHEN.fullmatch(body)) and _is_plausible_when(inv[2], inv[3]):
                 draft.label = inv[1].strip()
                 draft.when = f"{inv[2]} {inv[3]}".strip()
-            elif reminder[1] and reminder[1].casefold().startswith("to "):
-                draft.label = reminder[1][3:][:240]
-            elif reminder[1] and (near := re.fullmatch(r"of (\w{1,10})", reminder[1], re.IGNORECASE)):
+            elif body and body.casefold().startswith("to "):
+                draft.label = body[3:][:240]
+            elif body and (near := re.fullmatch(r"of (\w{1,10})", body, re.IGNORECASE)):
                 number = near[1].casefold()
                 if number in NUMBERS or re.fullmatch(r"[0-9]{1,2}", number):
                     draft.when = f"at {number}"
@@ -308,6 +382,10 @@ class ReminderTurn:
             return self.ask(draft, "time", "Give me a time like 6 PM or a duration like 20 minutes.", now)
         if not draft.label:
             return self.ask(draft, "label", "What should I remind you about?", now)
+        if draft.recurrence:
+            reminders.add(due, draft.label, recurrence=draft.recurrence)
+            freq_label = {"daily": "every day", "weekdays": "every weekday", "weekly": "every week"}[draft.recurrence]
+            return f"I'll remind you to {draft.label} {freq_label}, starting at {format_due(due, time_format)}."
         reminders.add(due, draft.label)
         return f"I'll remind you to {draft.label} at {format_due(due, time_format)}."
 

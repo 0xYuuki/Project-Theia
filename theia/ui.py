@@ -1,19 +1,21 @@
+import inspect
 from html import escape
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QPalette, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
+    QMainWindow, QMenu, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QSystemTrayIcon,
+    QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from theia import NAME
 from theia.appearance import STYLE, BrandMark, VoiceOrb
 from theia.assistant import COPY_COMMAND, Assistant
-from theia.audio import record, speak
+from theia.audio import play_chime, record, speak, speak_stream
 from theia.clipboard import ClipboardReader
 from theia.commands import system_usage
 from theia.dialogs import RecapEditor, RecapsDialog, RemindersDialog, SettingsDialog
@@ -31,6 +33,7 @@ class JobSignals(QObject):
     status = Signal(str)
     message = Signal(str, str)
     heard = Signal(str)
+    level = Signal(float)
     attached = Signal(str)
     recap = Signal(str)
     action = Signal(str)
@@ -95,10 +98,16 @@ class Job(QRunnable):
                 speak(VOICE_PREVIEW, cancel=self.playback, length_scale=self.assistant.speaking_pace(""))
                 return
             message = self.message
+            prefs = getattr(self.assistant, "preferences", None)
+            chimes = bool(prefs is not None and prefs.get("sound_chimes"))
             if self.stop is not None:
+                if chimes:
+                    play_chime("wake")
                 wav = self.record_voice()
                 if self.cancel.is_set():
                     return
+                if chimes:
+                    play_chime("done")
                 self.signals.status.emit("Transcribing")
                 message = self.assistant.transcribe(wav, cancel=self.cancel)
                 if self.cancel.is_set():
@@ -106,17 +115,23 @@ class Job(QRunnable):
                 self.signals.heard.emit(message)
             self.signals.status.emit("Thinking")
             feedback = FileFeedback(self.signals.status.emit, speak, self.cancel, voice=self.voice)
+            kwargs = {}
+            if self.voice and prefs is not None and prefs.get("streaming_speech"):
+                kwargs["stream_speech"] = lambda chunks: (
+                    self.signals.status.emit("Speaking"),
+                    speak_stream(chunks, cancel=self.playback, length_scale=self.assistant.speaking_pace(message)),
+                )
             answer = self.assistant.prepare_reply(
                 message, recorded=self.stop is not None or self.corrected, cancel=self.cancel,
-                spoken=self.voice, checking=feedback.checking,
+                spoken=self.voice, checking=feedback.checking, **kwargs,
             )
             if self.cancel.is_set():
                 return
             reply_action = getattr(answer, "action", None)
-            if reply_action:
+            if reply_action and reply_action != "streamed":
                 self.signals.action.emit(reply_action)
             self.signals.message.emit(NAME, answer.text)
-            if self.voice and reply_action != "voice_off" and answer.speech:
+            if (self.voice or reply_action == "voice_on") and reply_action not in ("voice_off", "streamed") and answer.speech:
                 self.signals.status.emit("Speaking")
                 speak(answer.speech, cancel=self.playback, length_scale=self.assistant.speaking_pace(message))
         except OperationCancelled:
@@ -132,11 +147,14 @@ class Job(QRunnable):
             self.signals.finished.emit()
 
     def record_voice(self):
+        kwargs = {}
+        if "level_callback" in inspect.signature(record).parameters:
+            kwargs["level_callback"] = self.signals.level.emit
         if self.preview_decoder is None:
-            return record(self.stop)
+            return record(self.stop, **kwargs)
         take = PreviewTake(self.preview_decoder, self.stop)
         try:
-            return record(self.stop, snapshot=take.offer)
+            return record(self.stop, snapshot=take.offer, **kwargs)
         finally:
             take.close()
 
@@ -156,6 +174,8 @@ class Window(QMainWindow):
         self.job = None
         self.listener = None
         self.closing = False
+        self.force_quit = False
+        self.tray = None
         self.last_heard = ""
         self.correcting = False
         self.reminders_dialog = None
@@ -228,6 +248,7 @@ class Window(QMainWindow):
         self.hands_free_shortcut.activated.connect(self.toggle_hands_free_shortcut)
         self.speak_shortcut = QShortcut(QKeySequence("Ctrl+M"), self)
         self.speak_shortcut.activated.connect(self.voice.toggle)
+        self.setup_tray()
         prefs = getattr(self.assistant, "preferences", None)
         if prefs is not None:
             if prefs.get("speak_by_default"):
@@ -235,6 +256,40 @@ class Window(QMainWindow):
             if prefs.get("hands_free_startup") and self.hands_free.isEnabled():
                 self.hands_free.setChecked(True)
         self.entry.setFocus()
+
+    def setup_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        mark = BrandMark()
+        icon = QIcon(mark.grab())
+        mark.deleteLater()
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip(NAME)
+        menu = QMenu(self)
+        show_action = menu.addAction(f"Show {NAME}")
+        show_action.triggered.connect(self.restore_from_tray)
+        hf_action = menu.addAction("Toggle Hands-free")
+        hf_action.triggered.connect(self.toggle_hands_free_shortcut)
+        menu.addSeparator()
+        quit_action = menu.addAction("Quit")
+        quit_action.triggered.connect(self.quit_from_tray)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self.tray_activated)
+        tray.show()
+        self.tray = tray
+
+    def tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.restore_from_tray()
+
+    def restore_from_tray(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_from_tray(self):
+        self.force_quit = True
+        self.close()
 
     def toggle_record_shortcut(self):
         if self.mic.isEnabled():
@@ -650,6 +705,7 @@ class Window(QMainWindow):
         )
         self.job.signals.message.connect(self.add_message)
         self.job.signals.heard.connect(self.add_voice_transcript)
+        self.job.signals.level.connect(self.core.set_level)
         self.job.signals.attached.connect(self.show_attachment)
         self.job.signals.recap.connect(self.review_recap)
         self.job.signals.action.connect(self.apply_reply_action)
@@ -734,6 +790,7 @@ class Window(QMainWindow):
         self.listener.signals.status.connect(self.listener_status)
         self.listener.signals.message.connect(self.listener_message)
         self.listener.signals.heard.connect(self.listener_heard)
+        self.listener.signals.level.connect(self.listener_level)
         self.listener.signals.action.connect(self.apply_reply_action)
         self.listener.signals.failed.connect(self.listener_failed)
         self.listener.signals.finished.connect(self.finish_listening)
@@ -752,6 +809,10 @@ class Window(QMainWindow):
         if self.listener is not None and not self.listener.stop.is_set():
             self.add_voice_transcript(text)
 
+    def listener_level(self, level):
+        if self.listener is not None and not self.listener.stop.is_set():
+            self.core.set_level(level)
+
     def listener_failed(self, message):
         if self.listener is not None and not self.listener.stop.is_set():
             self.add_message("System", message)
@@ -766,6 +827,18 @@ class Window(QMainWindow):
             self.start_background_work()
 
     def closeEvent(self, event):
+        prefs = getattr(self.assistant, "preferences", None)
+        if (
+            not self.force_quit
+            and not self.closing
+            and prefs is not None
+            and prefs.get("minimize_to_tray")
+            and self.tray is not None
+            and self.tray.isVisible()
+        ):
+            self.hide()
+            event.ignore()
+            return
         if self.job is not None or self.listener is not None:
             self.closing = True
             self.monitor.stop()
@@ -778,6 +851,8 @@ class Window(QMainWindow):
             self.centralWidget().setEnabled(False)
             event.ignore()
             return
+        if self.tray is not None:
+            self.tray.hide()
         super().closeEvent(event)
 
 

@@ -118,9 +118,17 @@ class VoiceOrb(QWidget):
         self.setMaximumHeight(220)
         self.phase = 0
         self.active = False
+        self.level = 0.0
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.advance)
         self.timer.start(50)
+
+    def set_level(self, level):
+        clamped = max(0.0, min(1.0, float(level)))
+        if clamped > self.level:
+            self.level = clamped
+        else:
+            self.level = self.level * 0.7 + clamped * 0.3
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -133,6 +141,10 @@ class VoiceOrb(QWidget):
 
     def advance(self):
         self.phase = (self.phase + (5 if self.active else 1)) % 360
+        if self.level > 0.01:
+            self.level *= 0.85
+        else:
+            self.level = 0.0
         self.update()
 
     def paintEvent(self, event):
@@ -184,6 +196,12 @@ class VoiceOrb(QWidget):
         painter.setBrush(QColor("#5eead4" if self.active else "#a78bfa"))
         angle = radians(self.phase)
         painter.drawEllipse(QPointF(75 * cos(angle), -75 * sin(angle)), 2.6, 2.6)
-        core_r = 3.2 + (1.1 * abs(sin(radians(self.phase * 2))) if self.active else 0.0)
+        if self.level > 0.02:
+            pulse_r = 12 + 24 * self.level
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(94, 234, 212, int(180 * self.level)), 1.4))
+            painter.drawEllipse(QPointF(), pulse_r, pulse_r)
+            painter.setPen(Qt.PenStyle.NoPen)
+        core_r = 3.2 + (1.1 * abs(sin(radians(self.phase * 2))) if self.active else 0.0) + 2.2 * self.level
         painter.setBrush(QColor("#99f6e4" if self.active else "#ddd6fe"))
         painter.drawEllipse(QPointF(), core_r, core_r)

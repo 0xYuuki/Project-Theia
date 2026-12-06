@@ -47,6 +47,10 @@ class SettingsDialog(QDialog):
         for name, caption in (
             ("speak_by_default", "Speak replies on launch"),
             ("hands_free_startup", "Start hands-free listening on launch"),
+            ("sound_chimes", "Audio chimes on wake and finish"),
+            ("streaming_speech", "Stream spoken AI replies"),
+            ("minimize_to_tray", "Minimize to system tray on close"),
+            ("online_skills", "Online weather & web lookup"),
         ):
             toggle = QCheckBox(caption)
             toggle.setChecked(bool(preferences.get(name)))

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import psutil
 
+from theia.desktop import adjust_brightness, get_brightness, media_control, set_brightness
 from theia.preferences import DEFAULT_TIME_FORMAT
 
 
@@ -394,6 +395,28 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False):
     if match := re.fullmatch(r"set (?:the )?volume (?:to )?(\d{1,3})\s*(?:%|percent)?", command):
         vol = max(0, min(100, int(match[1])))
         return set_pipewire_volume(f"{vol}%")
+    if command in {"pause", "pause music", "pause media", "pause playback", "pause audio"}:
+        return media_control("pause")
+    if command in {"play", "resume music", "play music", "resume media", "resume playback"}:
+        return media_control("play")
+    if command in {"play pause", "toggle music", "toggle media", "toggle playback"}:
+        return media_control("play_pause")
+    if command in {"next track", "next song", "skip track", "skip song"}:
+        return media_control("next")
+    if command in {"previous track", "previous song", "last track", "go back a track"}:
+        return media_control("previous")
+    if command in {"what is playing", "what's playing", "whats playing", "check playing", "now playing", "media status"}:
+        return media_control("status")
+    if command in {"check brightness", "brightness", "what is the brightness", "screen brightness"}:
+        return get_brightness()
+    if match := re.fullmatch(r"(?:increase brightness|brightness up|brighter)(?:\s+by\s+(\d{1,3})\s*(?:%|percent)?)?", command):
+        step = max(5, min(100, int(match[1]))) if match[1] else 10
+        return adjust_brightness(step)
+    if match := re.fullmatch(r"(?:decrease brightness|brightness down|dim(?: the)? screen|darker)(?:\s+by\s+(\d{1,3})\s*(?:%|percent)?)?", command):
+        step = max(5, min(100, int(match[1]))) if match[1] else 10
+        return adjust_brightness(-step)
+    if match := re.fullmatch(r"set (?:the )?(?:screen )?brightness (?:to )?(\d{1,3})\s*(?:%|percent)?", command):
+        return set_brightness(int(match[1]))
     if math_answer := safe_math_reply(orig_command):
         return math_answer
     return None

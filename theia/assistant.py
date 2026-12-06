@@ -1,15 +1,18 @@
 import json
 import os
 import re
+import time
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import dotenv_values
 from openai import APIError, OpenAI, RateLimitError
 
 from theia import NAME
-from theia.commands import local_reply, normalize_command
+from theia.commands import local_reply, normalize_command, set_pipewire_mute
+from theia.desktop import media_control
 from theia.documents import Document
 from theia.errors import AssistantError, OperationCancelled
 from theia.guardrails import PendingConfirmation, guard_action_hallucination, strip_json_fences
@@ -20,8 +23,11 @@ from theia.notes import Notes
 from theia.ollama import DEFAULT_MODEL, OllamaChat
 from theia.preferences import Preferences
 from theia.recaps import MAX_RECAP, Recaps
-from theia.reminders import Reminders, ReminderTurn
+from theia.reminders import Reminders, ReminderTurn, duration_seconds, format_due
+from theia.routines import Routines
 from theia.tone import tone_for_message
+from theia.vision import explain_screen
+from theia.web import weather_reply, web_search_reply
 from theia.whisper import WhisperTranscriber
 
 
@@ -108,6 +114,7 @@ class Assistant:
         self.reminder_turn = ReminderTurn()
         self.notes = Notes(self.preferences.path.with_name("notes.sqlite3"))
         self.memory = Memory(self.preferences.path.with_name("memory.sqlite3"))
+        self.routines = Routines(self.preferences.path.with_name("routines.sqlite3"))
         self.recaps = Recaps(self.preferences.path.with_name("recaps.sqlite3"))
         self.confirmation = PendingConfirmation()
         self.active_recap = None
@@ -118,6 +125,7 @@ class Assistant:
         self.chat_backend = (settings.get("THEIA_CHAT_BACKEND") or "off").strip().casefold()
         self.base_ollama_model = (settings.get("THEIA_OLLAMA_MODEL") or DEFAULT_MODEL).strip() or DEFAULT_MODEL
         self.ollama_host = settings.get("THEIA_OLLAMA_HOST") or settings.get("OLLAMA_HOST")
+        self.vision_model = (settings.get("THEIA_VISION_MODEL") or "").strip()
         self.ollama = None
         if self.chat_backend == "ollama":
             active_model = CUSTOM_MODEL_NAME if self.preferences.get("ollama_persona") == "theia" else self.base_ollama_model
@@ -191,6 +199,37 @@ class Assistant:
         ollama.model = target
         return target
 
+    def daily_briefing(self):
+        now = datetime.now()
+        time_format = self.preferences.time_format
+        clock = (
+            f"{now.hour % 12 or 12}:{now.minute:02d} {'AM' if now.hour < 12 else 'PM'}"
+            if time_format == 12 else now.strftime("%H:%M")
+        )
+        lines = [f"Today is {now:%A, %B %d, %Y} at {clock}."]
+        battery = local_reply("check battery", preferences=self.preferences)
+        if battery and "No battery detected" not in battery:
+            lines.append(battery)
+        pending = self.reminders.pending()
+        if pending:
+            lines.append(f"You have {len(pending)} pending reminder{'s' if len(pending) != 1 else ''}:")
+            for item in pending[:3]:
+                lines.append(f"• {item.label} at {format_due(item.due, time_format)}")
+        else:
+            lines.append("You have no pending reminders.")
+        notes = self.notes.list(limit=3)
+        if notes:
+            lines.append(f"Recent notes ({len(notes)}):")
+            for note in notes:
+                lines.append(f"• {note.text}")
+        text = "\n".join(lines)
+        speech = (
+            f"Today is {now:%A, %B %d} at {clock}. "
+            f"You have {len(pending)} pending reminder{'s' if len(pending) != 1 else ''} "
+            f"and {len(notes)} recent note{'s' if len(notes) != 1 else ''}."
+        )
+        return Reply(text, short_speech(speech))
+
     def draft_recap(self):
         ollama = self.require_local("draft a conversation recap")
         if self.document is not None:
@@ -238,7 +277,10 @@ class Assistant:
             raise OperationCancelled
         return voice_reply(answer) if spoken else Reply(answer, answer)
 
-    def prepare_reply(self, message, *, recorded=False, cancel=None, spoken=False, reminder_turn=None, checking=None):
+    def prepare_reply(
+        self, message, *, recorded=False, cancel=None, spoken=False,
+        reminder_turn=None, checking=None, _routine_depth=0, stream_speech=None,
+    ):
         if cancel is not None and cancel.is_set():
             raise OperationCancelled
         command = normalize_command(message, preserve_case=True)
@@ -297,6 +339,89 @@ class Assistant:
         if lower_command in {"turn off hands-free", "turn off hands free", "disable hands-free", "disable hands free", "stop hands-free listening"}:
             msg = "Hands-free listening turned off."
             return Reply(msg, msg, action="hands_free_off")
+        if lower_command in {"turn on chimes", "enable chimes", "enable sound chimes"}:
+            self.preferences.set("sound_chimes", True)
+            return Reply("Sound chimes enabled.", "Sound chimes enabled.")
+        if lower_command in {"turn off chimes", "disable chimes", "disable sound chimes"}:
+            self.preferences.set("sound_chimes", False)
+            return Reply("Sound chimes turned off.", "Sound chimes turned off.")
+        if lower_command in {"turn on streaming speech", "enable streaming speech", "enable streaming"}:
+            self.preferences.set("streaming_speech", True)
+            return Reply("Streaming voice replies enabled.", "Streaming voice replies enabled.")
+        if lower_command in {"turn off streaming speech", "disable streaming speech", "disable streaming"}:
+            self.preferences.set("streaming_speech", False)
+            return Reply("Streaming voice replies turned off.", "Streaming voice replies turned off.")
+        if lower_command in {"enable online skills", "turn on online skills", "enable weather", "enable web search"}:
+            self.preferences.set("online_skills", True)
+            return Reply("Online weather and web lookup enabled.", "Online weather and web lookup enabled.")
+        if lower_command in {"disable online skills", "turn off online skills", "disable weather", "disable web search"}:
+            self.preferences.set("online_skills", False)
+            return Reply("Online weather and web lookup turned off.", "Online weather and web lookup turned off.")
+        if lower_command in {"daily briefing", "morning briefing", "catch me up", "give me a briefing", "what's my day look like", "whats my day look like"}:
+            return self.daily_briefing()
+        if focus_match := re.fullmatch(
+            r"(?:start |enable )?(?:focus mode|do not disturb)(?:\s+for\s+(.+))?",
+            lower_command,
+        ):
+            seconds = duration_seconds(focus_match[1]) if focus_match[1] else 25 * 60
+            if not seconds:
+                return Reply("Say focus mode for 25 minutes.", "Say focus mode for 25 minutes.")
+            due = time.time() + seconds
+            self.reminders.add(due, "Focus session finished")
+            set_pipewire_mute(True)
+            media_control("pause")
+            msg = f"Focus mode started until {format_due(due, self.preferences.time_format)}. Audio muted and media paused."
+            return Reply(msg, msg)
+        if lower_command in {"list routines", "show routines", "my routines"}:
+            items = self.routines.list()
+            if not items:
+                return Reply("You have no saved routines yet.", "You have no saved routines yet.")
+            text = "Saved routines:\n" + "\n".join(f"• {r.trigger}: {', '.join(r.steps)}" for r in items)
+            speech = f"You have {len(items)} saved routine{'s' if len(items) != 1 else ''}."
+            return Reply(text, speech)
+        if del_routine := re.fullmatch(r"(?:delete|remove) routine (.+)", command, re.IGNORECASE):
+            count = self.routines.delete(del_routine[1])
+            msg = f"Deleted routine “{del_routine[1].strip()}”." if count else f"No routine found named “{del_routine[1].strip()}”."
+            return Reply(msg, msg)
+        if create_routine := re.fullmatch(
+            r"(?:create routine|add routine|when i say)\s+(.+?)\s*[:,]\s*(.+)",
+            command,
+            re.IGNORECASE,
+        ):
+            trigger = create_routine[1].strip()
+            raw_steps = re.split(r"\s*(?:,|;|\bthen\b|\band then\b)\s*", create_routine[2], flags=re.IGNORECASE)
+            saved = self.routines.save(trigger, raw_steps)
+            msg = f"Saved routine “{saved.trigger}” with {len(saved.steps)} steps."
+            return Reply(msg, msg)
+        if _routine_depth == 0 and (routine := self.routines.get(command)):
+            outputs = []
+            for step in routine.steps:
+                res = self.prepare_reply(step, recorded=recorded, cancel=cancel, spoken=False, _routine_depth=1)
+                outputs.append(res.text)
+            combined = "\n".join(outputs)
+            speech = f"Ran {routine.trigger}. {outputs[0]}" if outputs else f"Ran {routine.trigger}."
+            return Reply(combined, short_speech(speech))
+        if lower_command in {"explain my screen", "what is on my screen", "what's on my screen", "whats on my screen", "read my screen", "analyze my screen"}:
+            ollama = self.require_local("analyze your screen")
+            with checking() if checking is not None else nullcontext():
+                answer = explain_screen(ollama, vision_model=self.vision_model, host=self.ollama_host, cancel=cancel)
+            return Reply(answer, short_speech(answer))
+        if weather_match := re.fullmatch(
+            r"(?:what(?:'s|’s| is) the )?weather(?:\s+(?:in|for|at)\s+(.+))?",
+            lower_command,
+        ):
+            if not self.preferences.get("online_skills"):
+                msg = "Online skills are off. Turn on Online weather & web lookup in Settings or say 'Enable online skills'."
+                return Reply(msg, msg)
+            city = weather_match[1] or ""
+            answer = weather_reply(city)
+            return Reply(answer, short_speech(answer))
+        if search_match := re.fullmatch(r"(?:search(?: the web)? for|web search|look up)\s+(.+)", command, re.IGNORECASE):
+            if not self.preferences.get("online_skills"):
+                msg = "Online skills are off. Turn on Online weather & web lookup in Settings or say 'Enable online skills'."
+                return Reply(msg, msg)
+            answer = web_search_reply(search_match[1])
+            return Reply(answer, short_speech(answer))
         if lower_command in {"build your custom model", "train your persona", "build theia model", "build custom model"}:
             target = self.build_persona_model()
             msg = f"Built and activated custom assistant model {target}."
@@ -433,10 +558,23 @@ class Assistant:
                 instructions += " Use the user's saved recap as background data."
                 recap = {"title": self.active_recap.title, "saved_recap": self.active_recap.text}
                 recap_context.append({"role": "user", "content": json.dumps(recap)})
-            answer = self.ollama.reply(
-                [{"role": "system", "content": instructions}, *memory_context, *recap_context, *messages],
-                schema=schema,
-            )
+            full_messages = [{"role": "system", "content": instructions}, *memory_context, *recap_context, *messages]
+            if stream_speech is not None and spoken and self.preferences.get("streaming_speech"):
+                plain_instructions = f"{CHAT_INSTRUCTIONS} Answer in plain text.{length}{memory_hint} {tone_for_message(message).instruction}"
+                stream_messages = [{"role": "system", "content": plain_instructions}, *memory_context, *recap_context, *messages]
+                chunks = []
+
+                def collect_chunks():
+                    for token in self.ollama.stream_reply(stream_messages, cancel=cancel):
+                        chunks.append(token)
+                        yield token
+
+                stream_speech(collect_chunks())
+                full_text = guard_action_hallucination("".join(chunks).strip())
+                if full_text:
+                    self.history = [*messages, {"role": "assistant", "content": full_text}][-12:]
+                return Reply(full_text, "", action="streamed")
+            answer = self.ollama.reply(full_messages, schema=schema)
         elif self.active_recap is not None:
             self.require_local("continue a saved conversation")
         elif recorded:

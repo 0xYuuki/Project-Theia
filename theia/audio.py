@@ -1,11 +1,16 @@
 import io
+import math
 import os
 import queue
+import re
 import shutil
 import subprocess
 import time
 import wave
+from array import array
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from functools import cache
 from pathlib import Path
 
@@ -21,14 +26,24 @@ LEAD_FRAMES = 15
 MAX_CLIP_FRAMES = 750
 
 
-def record(stop, seconds=12, *, snapshot=None):
-    wav = listen_for_speech(stop, start_timeout=6, snapshot=snapshot, duration=seconds)
+def frame_level(frame):
+    if not frame or len(frame) < 2:
+        return 0.0
+    samples = array("h", frame[: len(frame) - (len(frame) % 2)])
+    if not samples:
+        return 0.0
+    rms = math.sqrt(sum(s * s for s in samples) / len(samples))
+    return min(1.0, rms / 6000.0)
+
+
+def record(stop, seconds=12, *, snapshot=None, level_callback=None):
+    wav = listen_for_speech(stop, start_timeout=6, snapshot=snapshot, duration=seconds, level_callback=level_callback)
     if wav is None:
         raise NoSpeechDetected("No speech was detected. Try again.")
     return wav
 
 
-def listen_for_speech(stop, *, start_timeout=None, snapshot=None, duration=None):
+def listen_for_speech(stop, *, start_timeout=None, snapshot=None, duration=None, level_callback=None):
     try:
         import sounddevice as sd
         import webrtcvad
@@ -50,12 +65,15 @@ def listen_for_speech(stop, *, start_timeout=None, snapshot=None, duration=None)
             samplerate=rate, channels=1, dtype="int16",
             blocksize=rate * FRAME_MS // 1000, callback=capture,
         ) as stream:
-            return collect_speech(frames, stream, webrtcvad.Vad(2), rate, stop, start_timeout, snapshot, duration=duration)
+            return collect_speech(
+                frames, stream, webrtcvad.Vad(2), rate, stop, start_timeout,
+                snapshot, duration=duration, level_callback=level_callback,
+            )
     except (sd.PortAudioError, ValueError, KeyError, TypeError) as error:
         raise AssistantError("Couldn't open the microphone. Check Fedora Sound settings.") from error
 
 
-def collect_speech(frames, stream, vad, rate, stop, start_timeout, snapshot=None, *, duration=None):
+def collect_speech(frames, stream, vad, rate, stop, start_timeout, snapshot=None, *, duration=None, level_callback=None):
     started = time.monotonic()
     deadline = None if start_timeout is None else started + start_timeout
     end = None if duration is None else started + duration
@@ -82,6 +100,8 @@ def collect_speech(frames, stream, vad, rate, stop, start_timeout, snapshot=None
             continue
 
         expected_frame_bytes = rate * FRAME_MS // 1000 * 2
+        if level_callback is not None:
+            level_callback(frame_level(frame))
         try:
             voiced = vad.is_speech(frame, rate) if len(frame) == expected_frame_bytes else False
         except Exception:
@@ -173,3 +193,72 @@ def speak(message, *, cancel=None, length_scale=None):
     audio = render_speech(message, length_scale=length_scale)
     if audio:
         play_audio(audio, cancel=cancel)
+
+
+@cache
+def render_chime(kind):
+    tones = {
+        "wake": ((587.33, 0.06), (880.0, 0.09)),
+        "done": ((783.99, 0.06), (523.25, 0.08)),
+        "error": ((329.63, 0.08), (246.94, 0.10)),
+    }.get(kind, ((660.0, 0.07),))
+    rate = 16000
+    samples = array("h")
+    for freq, secs in tones:
+        total = int(rate * secs)
+        fade = max(1, int(rate * 0.015))
+        for i in range(total):
+            env = min(1.0, i / fade, (total - i) / fade)
+            val = int(2800 * env * math.sin(2.0 * math.pi * freq * i / rate))
+            samples.append(val)
+    return encode_wav(samples.tobytes(), rate)
+
+
+def play_chime(kind="wake"):
+    with suppress(AssistantError, OSError, subprocess.SubprocessError):
+        play_audio(render_chime(kind))
+
+
+def speak_stream(chunks, *, cancel=None, length_scale=None):
+    """Stream text chunks into sentences, pipelining TTS synthesis and playback."""
+    buffer = ""
+    sentence_end = re.compile(r"^(.*?[.!?])(?:\s+|$)")
+
+    def iter_sentences():
+        nonlocal buffer
+        for chunk in chunks:
+            if cancel is not None and cancel.is_set():
+                raise OperationCancelled
+            if not chunk:
+                continue
+            buffer += chunk
+            while True:
+                match = sentence_end.match(buffer)
+                if not match:
+                    break
+                sentence = match[1].strip()
+                buffer = buffer[match.end():]
+                if sentence:
+                    yield sentence
+        tail = buffer.strip()
+        if tail:
+            yield tail
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        it = iter_sentences()
+        first = next(it, None)
+        if first is None:
+            return
+        future = pool.submit(render_speech, first, length_scale=length_scale)
+        for nxt in it:
+            if cancel is not None and cancel.is_set():
+                raise OperationCancelled
+            audio = future.result()
+            future = pool.submit(render_speech, nxt, length_scale=length_scale)
+            if audio:
+                play_audio(audio, cancel=cancel)
+        if cancel is not None and cancel.is_set():
+            raise OperationCancelled
+        audio = future.result()
+        if audio:
+            play_audio(audio, cancel=cancel)

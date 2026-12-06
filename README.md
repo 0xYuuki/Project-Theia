@@ -13,7 +13,7 @@ python3 -m venv .venv
 .venv/bin/python main.py
 ```
 
-Try `help`, `what can you do`, `check CPU`, `check RAM`, `check disk`, `check battery`, `check uptime`, `check IP`, `top processes`, `what time is it`, `what day is it`, `check volume`, `set volume to 50%`, `calculate 15% of 240`, or `open firefox`. The launcher also accepts `files`, `terminal`, `calculator`, `editor`, and `settings` when a supported app is installed.
+Try `help`, `what can you do`, `daily briefing`, `check CPU`, `check RAM`, `check disk`, `check battery`, `check uptime`, `check IP`, `top processes`, `what time is it`, `what day is it`, `check volume`, `set volume to 50%`, `pause music`, `next track`, `check brightness`, `set brightness to 70%`, `focus mode for 25 minutes`, `calculate 15% of 240`, or `open firefox`. The launcher also accepts `files`, `terminal`, `calculator`, `editor`, and `settings` when a supported app is installed.
 
 Keyboard shortcuts: **Ctrl+Space** to record/stop, **Ctrl+H** to toggle hands-free, **Ctrl+M** to toggle speak replies, **Ctrl+Shift+S** to stop speaking, **Ctrl+L** to clear conversation, and **Esc** to cancel active work.
 
@@ -138,15 +138,19 @@ Click **+ File** or drop one PDF, TXT, or Markdown file into the window. Ask a q
 
 On Fedora, install `poppler-utils` for PDF support with `sudo dnf install poppler-utils`. PDFs need a searchable text layer. Files can be up to 10 MB, 100 PDF pages, and 500,000 extracted characters. Save TXT and Markdown files as UTF-8.
 
-### Explain copied text or resume a conversation
+### Explain copied text, screen content, or resume a conversation
 
-Copy plain text from another app, then click **Clipboard** or say “Explain the text I copied.” Theia sends up to 4,000 characters to local Ollama for that answer. The clipboard is only opened on request, and the text stays out of later model requests and recaps.
+Copy plain text from another app, then click **Clipboard** or say “Explain the text I copied.” Theia sends up to 4,000 characters to local Ollama for that answer. Say “Explain my screen” to capture the screen locally (using `tesseract` OCR or an optional `THEIA_VISION_MODEL` in `.env`).
+
+### Custom routines, online weather & system tray
+
+Create chained voice macros with “Create routine morning check: check memory, then daily briefing” and inspect with “List routines.” Turn on **Audio chimes**, **Stream spoken AI replies**, **Minimize to system tray**, or **Online weather & web lookup** anytime in **Settings**.
 
 Open **Recaps → Save recap** to draft a recap of the recent local chat. Edit the title, decisions and open questions before saving. Open the same list to review, rename, delete, or resume a recap. You can also say “Let's continue” followed by its title. Recaps are stored locally and used only with Ollama.
 
 ## Timers and reminders
 
-Say or type “Set a timer for 10 minutes,” “Remind me in 20 minutes to check the oven,” “Remind me at 6 PM to check the oven,” or “Remind me to check the oven in 20 minutes.” A clock time means the next occurrence in your local time. Say or type “What are my reminders?”, “Cancel my reminder about the oven,” “Cancel last reminder,” or open **Reminders** to see or cancel pending items.
+Say or type “Set a timer for 10 minutes,” “Remind me in 20 minutes to check the oven,” “Remind me at 6 PM to check the oven,” “Remind me every weekday at 9 AM to check email,” or “Remind me to check the oven in 20 minutes.” A clock time means the next occurrence in your local time. When a reminder fires, say “Snooze” or “Snooze for 10 minutes.” Say or type “What are my reminders?”, “Cancel my reminder about the oven,” “Cancel last reminder,” or open **Reminders** to see or cancel pending items.
 
 ### Quick notes
 

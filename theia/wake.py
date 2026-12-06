@@ -1,3 +1,4 @@
+import inspect
 import re
 from queue import Empty
 from threading import Event
@@ -5,7 +6,7 @@ from threading import Event
 from PySide6.QtCore import QObject, QRunnable, Signal
 
 from theia import NAME
-from theia.audio import listen_for_speech, speak
+from theia.audio import listen_for_speech, play_chime, speak, speak_stream
 from theia.commands import normalize_command
 from theia.errors import AssistantError, NoSpeechDetected, OperationCancelled, TranscriptionTimeout
 from theia.live_transcript import PreviewTake
@@ -32,6 +33,7 @@ class WakeSignals(QObject):
     status = Signal(str)
     message = Signal(str, str)
     heard = Signal(str)
+    level = Signal(float)
     action = Signal(str)
     failed = Signal(str)
     finished = Signal()
@@ -100,10 +102,17 @@ class WakeJob(QRunnable):
                 self.signals.status.emit("Thinking")
                 spoken = self.voice
                 feedback = FileFeedback(self.signals.status.emit, speak, self.stop, voice=spoken)
+                prefs = getattr(self.assistant, "preferences", None)
+                kwargs = {}
+                if spoken and prefs is not None and prefs.get("streaming_speech"):
+                    kwargs["stream_speech"] = lambda chunks: (
+                        self.signals.status.emit("Speaking"),
+                        speak_stream(chunks, cancel=self.stop, length_scale=self.assistant.speaking_pace(command)),
+                    )
                 try:
                     answer = self.assistant.prepare_reply(
                         command, recorded=True, cancel=self.stop, spoken=spoken,
-                        reminder_turn=reminder_turn, checking=feedback.checking,
+                        reminder_turn=reminder_turn, checking=feedback.checking, **kwargs,
                     )
                 except AssistantError as error:
                     self.signals.message.emit("System", str(error))
@@ -115,11 +124,13 @@ class WakeJob(QRunnable):
                 elif action == "voice_on":
                     self.voice = True
                     spoken = True
-                if action:
+                if action and action != "streamed":
                     self.signals.action.emit(action)
                 self.respond(
-                    answer.text, speech=answer.speech if spoken else "", message=command,
+                    answer.text, speech=answer.speech if spoken and action != "streamed" else "", message=command,
                 )
+                if prefs is not None and prefs.get("sound_chimes"):
+                    play_chime("done")
                 if action == "hands_free_off":
                     self.stop.set()
                     return
@@ -145,7 +156,10 @@ class WakeJob(QRunnable):
                 self.signals.status.emit(status)
                 take = PreviewTake(self.preview_decoder, capture, prompt=prompt, accept=accept)
                 try:
-                    audio = listen_for_speech(capture, start_timeout=start_timeout, snapshot=take.offer)
+                    listen_kwargs = {}
+                    if "level_callback" in inspect.signature(listen_for_speech).parameters:
+                        listen_kwargs["level_callback"] = self.signals.level.emit
+                    audio = listen_for_speech(capture, start_timeout=start_timeout, snapshot=take.offer, **listen_kwargs)
                 finally:
                     take.close()
             finally:
@@ -157,6 +171,9 @@ class WakeJob(QRunnable):
         if audio is None or self.stop.is_set():
             return ""
         self.signals.status.emit("Transcribing")
+        prefs = getattr(self.assistant, "preferences", None)
+        if wake_only and prefs is not None and prefs.get("sound_chimes"):
+            play_chime("wake")
         try:
             return self.transcribe(audio, prompt=prompt, cancel=self.stop)
         except NoSpeechDetected:

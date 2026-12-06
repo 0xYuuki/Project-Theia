@@ -16,6 +16,10 @@ DEFAULTS = {
     "hands_free_startup": False,
     "speak_by_default": False,
     "ollama_persona": "default",
+    "sound_chimes": False,
+    "streaming_speech": False,
+    "minimize_to_tray": False,
+    "online_skills": False,
 }
 OPTIONS = {
     "time_format": (12, 24),
@@ -24,6 +28,10 @@ OPTIONS = {
     "hands_free_startup": (False, True),
     "speak_by_default": (False, True),
     "ollama_persona": ("default", "theia"),
+    "sound_chimes": (False, True),
+    "streaming_speech": (False, True),
+    "minimize_to_tray": (False, True),
+    "online_skills": (False, True),
 }
 
 

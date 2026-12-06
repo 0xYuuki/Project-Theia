@@ -15,7 +15,7 @@ python3 -m venv .venv
 
 Try `help`, `what can you do`, `daily briefing`, `check CPU`, `check RAM`, `check disk`, `check battery`, `check uptime`, `check IP`, `top processes`, `what time is it`, `what day is it`, `check volume`, `set volume to 50%`, `pause music`, `next track`, `check brightness`, `set brightness to 70%`, `focus mode for 25 minutes`, `calculate 15% of 240`, or `open firefox`. The launcher also accepts `files`, `terminal`, `calculator`, `editor`, and `settings` when a supported app is installed.
 
-Keyboard shortcuts: **Ctrl+Space** to record/stop, **Ctrl+H** to toggle hands-free, **Ctrl+M** to toggle speak replies, **Ctrl+Shift+S** to stop speaking, **Ctrl+L** to clear conversation, and **Esc** to cancel active work. You can also bind OS-wide shortcuts to `.venv/bin/python main.py --trigger`, `--hands-free`, or `--show`.
+Keyboard shortcuts: **Ctrl+K** command palette, **Ctrl+Space** to record/stop, **Ctrl+H** to toggle hands-free, **Ctrl+M** to toggle speak replies, **Ctrl+Shift+S** to stop speaking, **Ctrl+L** to clear conversation, and **Esc** to cancel active work. You can also bind OS-wide shortcuts to `.venv/bin/python main.py --trigger`, `--hands-free`, or `--show`.
 
 ## Use offline voice commands
 
@@ -138,13 +138,13 @@ Click **+ File** or drop one PDF, TXT, or Markdown file into the window. Ask a q
 
 On Fedora, install `poppler-utils` for PDF support with `sudo dnf install poppler-utils`. PDFs need a searchable text layer. Files can be up to 10 MB, 100 PDF pages, and 500,000 extracted characters. Save TXT and Markdown files as UTF-8.
 
-### Explain copied text, clipboard history, screen content, or resume a conversation
+### Explain copied text, clipboard tools, screen content, or resume a conversation
 
-Copy plain text from another app, then click **Clipboard** or say “Explain the text I copied.” Theia sends up to 4,000 characters to local Ollama for that answer. Optionally enable **Keep recent clipboard history (in memory)** in **Settings** to use “Show clipboard history” and “Explain clipboard item 2” (never written to disk). Say “Explain my screen” to capture the screen locally (using `tesseract` OCR or an optional `THEIA_VISION_MODEL` in `.env`).
+Copy plain text from another app, then click **Clipboard** or say “Explain the text I copied.” Offline utilities also support “Clipboard word count,” “Format JSON in clipboard,” and “Clean URL in clipboard” (strips tracking parameters like `utm_*` and `fbclid`). Optionally enable **Keep recent clipboard history (in memory)** in **Settings** to use “Show clipboard history” and “Explain clipboard item 2” (never written to disk). Say “Explain my screen” to capture the screen locally (using `tesseract` OCR or an optional `THEIA_VISION_MODEL` in `.env`), or “Export chat” to save session transcripts to `~/Documents/Theia/`.
 
-### Local folder search, bookmarks, routines, Pomodoro & alerts
+### Local folder search, bookmarks, routines, tasks, hardware & focus
 
-Index a local folder with SQLite FTS5 using “Index folder ~/Notes,” then run fast keyword searches with “Search docs for ...” or Q&A with “Ask my docs ...” Save quick app or `https://` bookmarks with “Bookmark docs as https://docs.python.org” and launch them with “Open docs.” Create chained voice macros with “Create routine morning check: check memory, then daily briefing,” ask offline timezones/conversions (“What time is it in Tokyo?”, “Convert 5 km to miles”), start focus timers (“Start pomodoro”, “Take a break”, “Focus stats”), revert the latest note/reminder/memory with “Undo”, and enable **Low battery & high disk alerts** or **Online weather & web lookup** anytime in **Settings**.
+Index a local folder with SQLite FTS5 using “Index folder ~/Notes,” then run fast keyword searches with “Search docs for ...” or Q&A with “Ask my docs ...” Save quick app or `https://` bookmarks with “Bookmark docs as https://docs.python.org” and launch them with “Open docs.” Manage persistent checklists (“Add task Buy milk”, “Show my tasks”, “Complete task 1”), start a stopwatch (“Start stopwatch”, “Lap”, “Stop stopwatch”) or Pomodoro (“Start pomodoro”, “Focus stats”), ask date countdowns (“How many days until Dec 25”), control desktop settings (“Turn wifi/bluetooth on/off”, “Dark mode”, “Toggle dark mode”, “Lock screen”, or confirmation-guarded “Suspend” / “Restart computer” / “Shut down”), revert the latest item with “Undo”, and enable **Low battery & high disk alerts**, **Daily briefing on launch**, or **Online weather & web lookup** anytime in **Settings**. Say `help system`, `help tasks`, `help focus`, `help files`, `help clipboard`, `help voice`, or `help shortcuts` for categorized quick references.
 
 Open **Recaps → Save recap** to draft a recap of the recent local chat. Edit the title, decisions and open questions before saving. Open the same list to review, rename, delete, or resume a recap. You can also say “Let's continue” followed by its title. Recaps are stored locally and used only with Ollama.
 

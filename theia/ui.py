@@ -21,7 +21,7 @@ from theia.assistant import COPY_COMMAND, Assistant
 from theia.audio import play_chime, record, speak, speak_stream
 from theia.clipboard import ClipboardReader
 from theia.commands import system_usage
-from theia.dialogs import RecapEditor, RecapsDialog, RemindersDialog, SettingsDialog
+from theia.dialogs import CommandPaletteDialog, RecapEditor, RecapsDialog, RemindersDialog, SettingsDialog
 from theia.errors import AssistantError, OperationCancelled
 from theia.ipc import TriggerServer
 from theia.live_transcript import PreviewDecoder, PreviewTake
@@ -200,7 +200,9 @@ class Window(QMainWindow):
         self.reminders_error = False
         self.announcements = Queue()
         self.reviewing_recap = False
-        assistant.read_clipboard = ClipboardReader(self).read
+        clipboard_reader = ClipboardReader(self)
+        assistant.read_clipboard = clipboard_reader.read
+        assistant.write_clipboard = clipboard_reader.write
         self.preview_decoder = None
         if assistant.whisper is not None:
             self.preview_decoder = PreviewDecoder(assistant.whisper.transcribe, self)
@@ -266,6 +268,8 @@ class Window(QMainWindow):
         self.hands_free_shortcut.activated.connect(self.toggle_hands_free_shortcut)
         self.speak_shortcut = QShortcut(QKeySequence("Ctrl+M"), self)
         self.speak_shortcut.activated.connect(self.voice.toggle)
+        self.palette_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        self.palette_shortcut.activated.connect(self.open_command_palette)
         self.setup_tray()
         clipboard = QApplication.clipboard()
         if clipboard is not None:
@@ -278,7 +282,30 @@ class Window(QMainWindow):
                 self.voice.setChecked(True)
             if prefs.get("hands_free_startup") and self.hands_free.isEnabled():
                 self.hands_free.setChecked(True)
+            if prefs.get("briefing_on_launch") and hasattr(self.assistant, "daily_briefing"):
+                QTimer.singleShot(0, self.show_launch_briefing)
         self.entry.setFocus()
+
+    def show_launch_briefing(self):
+        if self.closing or not hasattr(self.assistant, "daily_briefing"):
+            return
+        briefing = self.assistant.daily_briefing()
+        self.add_message(NAME, briefing.text)
+
+    def open_command_palette(self):
+        if self.closing:
+            return
+        dialog = CommandPaletteDialog(self.assistant, self)
+        accepted = dialog.exec()
+        command = dialog.selected_command
+        dialog.deleteLater()
+        if not accepted or not command:
+            return
+        if command.endswith(" "):
+            self.entry.setText(command)
+            self.entry.setFocus()
+        elif self.job is None:
+            self.send_message(command)
 
     def setup_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -370,6 +397,8 @@ class Window(QMainWindow):
             self.hands_free.setChecked(False)
         elif action == "clear_chat":
             self.transcript.clear()
+        elif action == "open_palette":
+            self.open_command_palette()
 
     def clear_chat(self):
         if self.closing:

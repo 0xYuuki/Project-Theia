@@ -13,9 +13,9 @@ from openai import APIError, OpenAI, RateLimitError
 from theia import NAME
 from theia.audio import available_voices
 from theia.bookmarks import Bookmarks
-from theia.clipboard import ClipboardRing
+from theia.clipboard import ClipboardRing, clean_clipboard_url, clipboard_stats_reply, format_clipboard_json
 from theia.commands import local_reply, normalize_command, set_pipewire_mute
-from theia.desktop import media_control
+from theia.desktop import media_control, power_action
 from theia.documents import Document
 from theia.errors import AssistantError, OperationCancelled
 from theia.focus import FocusLog
@@ -30,6 +30,7 @@ from theia.preferences import Preferences
 from theia.recaps import MAX_RECAP, Recaps
 from theia.reminders import Reminders, ReminderTurn, duration_seconds, format_due
 from theia.routines import Routines
+from theia.todos import TodoList
 from theia.tone import tone_for_message
 from theia.vision import explain_screen
 from theia.web import weather_reply, web_search_reply
@@ -118,6 +119,7 @@ class Assistant:
         self.reminders = Reminders(self.preferences.path.with_name("reminders.sqlite3"))
         self.reminder_turn = ReminderTurn()
         self.notes = Notes(self.preferences.path.with_name("notes.sqlite3"))
+        self.todos = TodoList(self.preferences.path.with_name("todos.sqlite3"))
         self.memory = Memory(self.preferences.path.with_name("memory.sqlite3"))
         self.routines = Routines(self.preferences.path.with_name("routines.sqlite3"))
         self.bookmarks = Bookmarks(self.preferences.path.with_name("bookmarks.json"))
@@ -127,8 +129,11 @@ class Assistant:
         self.clipboard_ring = ClipboardRing(maxlen=5)
         self.confirmation = PendingConfirmation()
         self.last_undo = None
+        self.stopwatch_start = None
+        self.stopwatch_laps = []
         self.active_recap = None
         self.read_clipboard = None
+        self.write_clipboard = None
         self.interruption = EchoInterruption()
         self.document = None
         self.document_context = None
@@ -232,13 +237,48 @@ class Assistant:
             lines.append(f"Recent notes ({len(notes)}):")
             for note in notes:
                 lines.append(f"• {note.text}")
+        tasks = self.todos.list(include_done=False)
+        if tasks:
+            lines.append(f"Open tasks ({len(tasks)}):")
+            for idx, task in enumerate(tasks[:3], 1):
+                lines.append(f"{idx}. {task.text}")
         text = "\n".join(lines)
+        task_phrase = f", and {len(tasks)} open task{'s' if len(tasks) != 1 else ''}" if tasks else ""
         speech = (
             f"Today is {now:%A, %B %d} at {clock}. "
-            f"You have {len(pending)} pending reminder{'s' if len(pending) != 1 else ''} "
-            f"and {len(notes)} recent note{'s' if len(notes) != 1 else ''}."
+            f"You have {len(pending)} pending reminder{'s' if len(pending) != 1 else ''}"
+            f", {len(notes)} recent note{'s' if len(notes) != 1 else ''}{task_phrase}."
         )
         return Reply(text, short_speech(speech))
+
+    @staticmethod
+    def _format_elapsed(seconds):
+        total = max(0.0, float(seconds))
+        hours, rem = divmod(int(total), 3600)
+        mins, _ = divmod(rem, 60)
+        secs = total - (hours * 3600 + mins * 60)
+        if hours:
+            return f"{hours}h {mins:02d}m {secs:04.1f}s"
+        return f"{mins:02d}:{secs:04.1f}"
+
+    def export_chat(self, directory=None):
+        """Export session chat history to a local Markdown file."""
+        if not self.history:
+            raise AssistantError("There is no conversation history to export yet.")
+        target_dir = Path(directory) if directory is not None else Path.home() / "Documents" / "Theia"
+        try:
+            target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            out_path = target_dir / f"theia-chat-{datetime.now():%Y%m%d-%H%M%S}.md"
+            lines = [f"# Theia Chat Transcript ({datetime.now():%Y-%m-%d %H:%M})", ""]
+            for turn in self.history:
+                role = "You" if turn.get("role") == "user" else NAME
+                lines.append(f"## {role}")
+                lines.append(turn.get("content", "").strip())
+                lines.append("")
+            out_path.write_text("\n".join(lines), encoding="utf-8")
+        except OSError as error:
+            raise AssistantError(f"Couldn't save chat transcript to {target_dir}.") from error
+        return out_path
 
     def draft_recap(self):
         ollama = self.require_local("draft a conversation recap")
@@ -308,6 +348,8 @@ class Assistant:
         if confirmation := self.confirmation.consume(command):
             outcome, action = confirmation
             if outcome == "cancelled":
+                if action in {"suspend", "reboot", "poweroff"}:
+                    return Reply("Cancelled power action.", "Cancelled power action.")
                 msg = "Okay, I kept them."
                 return Reply(msg, msg)
             if action == "cancel_all_reminders":
@@ -319,6 +361,14 @@ class Assistant:
                 count = self.notes.clear()
                 noun = "note" if count == 1 else "notes"
                 msg = f"Cleared {count} {noun}."
+                return Reply(msg, msg)
+            if action == "clear_all_todos":
+                count = self.todos.clear_all()
+                noun = "task" if count == 1 else "tasks"
+                msg = f"Cleared {count} {noun}."
+                return Reply(msg, msg)
+            if action in {"suspend", "reboot", "poweroff"}:
+                msg = power_action(action)
                 return Reply(msg, msg)
         response = local_reply(message, preferences=self.preferences, recorded=recorded, bookmarks=self.bookmarks)
         if response is not None:
@@ -354,6 +404,10 @@ class Assistant:
             if kind == "memory":
                 self.memory.forget(undo[1])
                 msg = f"Undid memory: “{undo[1]}”."
+                return Reply(msg, msg)
+            if kind == "todo":
+                self.todos.delete(undo[1])
+                msg = f"Undid task: “{undo[2]}”."
                 return Reply(msg, msg)
             return Reply("Nothing recent to undo.", "Nothing recent to undo.")
         if lower_command in {"what can you do", "capabilities", "your features", "what are your features"}:
@@ -505,6 +559,134 @@ class Assistant:
             if excerpt is None:
                 return Reply(f"No clipboard item at position {idx}.", f"No clipboard item at position {idx}.")
             return self.explain_text(excerpt, cancel=cancel, spoken=spoken)
+        if lower_command in {"clear clipboard history", "wipe clipboard history"}:
+            self.clipboard_ring.clear()
+            return Reply("In-memory clipboard history cleared.", "Clipboard history cleared.")
+        if lower_command in {"clipboard word count", "count words in clipboard", "word count in clipboard"}:
+            clip = self.read_clipboard(cancel) if self.read_clipboard is not None else ""
+            msg = clipboard_stats_reply(clip)
+            return Reply(msg, msg)
+        if lower_command in {"format json in clipboard", "pretty print json", "pretty print clipboard", "format clipboard json"}:
+            clip = self.read_clipboard(cancel) if self.read_clipboard is not None else ""
+            formatted = format_clipboard_json(clip)
+            if self.write_clipboard is not None:
+                self.write_clipboard(formatted, cancel)
+                msg = f"Formatted JSON and updated clipboard ({len(formatted.splitlines())} lines)."
+                return Reply(msg, "Formatted JSON copied to clipboard.")
+            return Reply(f"Formatted JSON:\n{formatted}", "Formatted the JSON.")
+        if lower_command in {"clean url in clipboard", "clean clipboard url", "strip tracking from url", "strip tracking from clipboard url"}:
+            clip = self.read_clipboard(cancel) if self.read_clipboard is not None else ""
+            cleaned = clean_clipboard_url(clip)
+            if self.write_clipboard is not None:
+                self.write_clipboard(cleaned, cancel)
+            msg = f"Cleaned URL: {cleaned}"
+            return Reply(msg, "Cleaned tracking parameters from URL.")
+        if lower_command in {"export chat", "export transcript", "save chat transcript", "save transcript"}:
+            path = self.export_chat()
+            msg = f"Saved chat transcript to {path}."
+            return Reply(msg, "Saved chat transcript.")
+        if lower_command in {"open command palette", "command palette"}:
+            return Reply("Opening command palette.", "", action="open_palette")
+        if lower_command in {"start stopwatch", "reset stopwatch"}:
+            self.stopwatch_start = time.monotonic()
+            self.stopwatch_laps = []
+            return Reply("Stopwatch started.", "Stopwatch started.")
+        if lower_command in {"lap", "stopwatch lap", "split"}:
+            if self.stopwatch_start is None:
+                return Reply("No stopwatch running. Say 'start stopwatch' first.", "No stopwatch running.")
+            elapsed = time.monotonic() - self.stopwatch_start
+            self.stopwatch_laps.append(elapsed)
+            formatted = self._format_elapsed(elapsed)
+            msg = f"Lap {len(self.stopwatch_laps)}: {formatted}."
+            return Reply(msg, msg)
+        if lower_command in {"check stopwatch", "stopwatch", "stopwatch status"}:
+            if self.stopwatch_start is None:
+                return Reply("Stopwatch is stopped. Say 'start stopwatch' to begin.", "Stopwatch is stopped.")
+            formatted = self._format_elapsed(time.monotonic() - self.stopwatch_start)
+            laps_note = f" ({len(self.stopwatch_laps)} lap{'s' if len(self.stopwatch_laps) != 1 else ''})" if self.stopwatch_laps else ""
+            msg = f"Stopwatch elapsed: {formatted}{laps_note}."
+            return Reply(msg, msg)
+        if lower_command in {"stop stopwatch", "end stopwatch"}:
+            if self.stopwatch_start is None:
+                return Reply("Stopwatch is not running.", "Stopwatch is not running.")
+            formatted = self._format_elapsed(time.monotonic() - self.stopwatch_start)
+            lap_count = len(self.stopwatch_laps)
+            self.stopwatch_start = None
+            self.stopwatch_laps = []
+            msg = f"Stopwatch stopped at {formatted}" + (f" with {lap_count} lap{'s' if lap_count != 1 else ''}." if lap_count else ".")
+            return Reply(msg, msg)
+        if lower_command in {"suspend", "sleep", "put computer to sleep", "suspend computer"}:
+            prompt = self.confirmation.request(
+                "suspend",
+                "Say 'confirm' to put your computer to sleep, or 'cancel' to keep it awake.",
+            )
+            return Reply(prompt, prompt)
+        if lower_command in {"restart computer", "reboot", "reboot computer"}:
+            prompt = self.confirmation.request(
+                "reboot",
+                "Say 'confirm' to restart your computer, or 'cancel' to abort.",
+            )
+            return Reply(prompt, prompt)
+        if lower_command in {"shut down", "shutdown", "power off", "turn off computer"}:
+            prompt = self.confirmation.request(
+                "poweroff",
+                "Say 'confirm' to shut down your computer, or 'cancel' to abort.",
+            )
+            return Reply(prompt, prompt)
+        if lower_command in {
+            "show my tasks", "list tasks", "my tasks", "show tasks",
+            "my to-do list", "my todo list", "show todo list", "show to-do list",
+            "what are my tasks", "what's on my to-do list", "what is on my todo list", "what's on my todo list",
+        }:
+            items = self.todos.list(include_done=False)
+            if not items:
+                return Reply("Your to-do list is empty.", "Your to-do list is empty.")
+            text = "Pending tasks:\n" + "\n".join(f"{idx}. {t.text}" for idx, t in enumerate(items, 1))
+            speech = f"You have {len(items)} pending task{'s' if len(items) != 1 else ''}. First: {items[0].text}."
+            return Reply(text, short_speech(speech))
+        if lower_command in {"clear completed tasks", "remove completed tasks"}:
+            count = self.todos.clear_completed()
+            msg = f"Removed {count} completed task{'s' if count != 1 else ''}."
+            return Reply(msg, msg)
+        if lower_command in {"clear all tasks", "clear tasks", "clear my tasks", "delete all tasks"}:
+            items = self.todos.list(include_done=True)
+            if not items:
+                return Reply("No tasks to clear.", "No tasks to clear.")
+            if recorded and len(items) > 1:
+                prompt = self.confirmation.request(
+                    "clear_all_todos",
+                    f"You have {len(items)} tasks. Say 'confirm' to delete all of them, or 'cancel' to keep them.",
+                )
+                return Reply(prompt, prompt)
+            count = self.todos.clear_all()
+            msg = f"Cleared {count} task{'s' if count != 1 else ''}."
+            return Reply(msg, msg)
+        if comp_match := (
+            re.fullmatch(r"(?:complete|finish) task (.+)", command, re.IGNORECASE)
+            or re.fullmatch(r"(?:check off|done with) (.+)", command, re.IGNORECASE)
+            or re.fullmatch(r"mark (.+?) (?:done|complete|completed)", command, re.IGNORECASE)
+        ):
+            done_item = self.todos.complete(comp_match[1].strip())
+            if done_item is None:
+                return Reply(f"Couldn't find a matching pending task for “{comp_match[1].strip()}”.", "Task not found.")
+            msg = f"Completed task: “{done_item.text}”."
+            return Reply(msg, msg)
+        if del_task := re.fullmatch(r"(?:delete|remove) task (.+)", command, re.IGNORECASE):
+            removed = self.todos.delete(del_task[1].strip())
+            if removed is None:
+                return Reply(f"Couldn't find a matching task for “{del_task[1].strip()}”.", "Task not found.")
+            msg = f"Removed task: “{removed.text}”."
+            return Reply(msg, msg)
+        if add_task := (
+            re.fullmatch(r"(?:add task|add todo|add to-do)[: ]+(.+)", command, re.IGNORECASE)
+            or re.fullmatch(r"(?:add|put)\s+(.+?)\s+(?:to|on)\s+(?:my\s+)?(?:to-do|todo|task|shopping)\s+list", command, re.IGNORECASE)
+        ):
+            task_text = add_task[1].strip()
+            if task_text:
+                task_id = self.todos.add(task_text)
+                self.last_undo = ("todo", task_id, task_text)
+                msg = f"Added task: “{task_text}”."
+                return Reply(msg, msg)
         if lower_command in {"list routines", "show routines", "my routines"}:
             items = self.routines.list()
             if not items:

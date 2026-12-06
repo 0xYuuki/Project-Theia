@@ -55,8 +55,9 @@ class PendingConfirmation:
             self.action = ""
             return ("confirmed", action)
         if lower in {"cancel", "cancel that", "no", "never mind", "nevermind", "stop"}:
+            action = self.action
             self.action = ""
-            return ("cancelled", "")
+            return ("cancelled", action)
         return None
 
     def clear(self):

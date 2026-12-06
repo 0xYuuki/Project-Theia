@@ -23,6 +23,7 @@ DEFAULTS = {
     "online_skills": False,
     "clipboard_history": False,
     "system_alerts": False,
+    "briefing_on_launch": False,
     "voice_model": "default",
 }
 OPTIONS = {
@@ -38,6 +39,7 @@ OPTIONS = {
     "online_skills": (False, True),
     "clipboard_history": (False, True),
     "system_alerts": (False, True),
+    "briefing_on_launch": (False, True),
 }
 VALID_VOICE = re.compile(r"[a-zA-Z0-9_.-]{1,100}")
 

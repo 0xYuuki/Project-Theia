@@ -217,3 +217,124 @@ def adjust_brightness(delta):
         except (OSError, subprocess.SubprocessError, ValueError, TypeError):
             pass
     return "Screen brightness control is unavailable."
+
+
+def wifi_control(action):
+    """Inspect or toggle Wi-Fi radio via nmcli."""
+    nmcli = shutil.which("nmcli")
+    if not nmcli:
+        return "Wi-Fi control requires NetworkManager (nmcli)."
+    try:
+        if action == "status":
+            res = subprocess.run(
+                [nmcli, "radio", "wifi"],
+                capture_output=True, text=True, check=True, timeout=3, env=_clean_env(),
+            )
+            state = res.stdout.strip().casefold()
+            return f"Wi-Fi is {'enabled' if state == 'enabled' else state or 'unknown'}."
+        if action in {"on", "off"}:
+            subprocess.run(
+                [nmcli, "radio", "wifi", action],
+                check=True, timeout=4, env=_clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            return f"Wi-Fi turned {action}."
+    except (OSError, subprocess.SubprocessError):
+        return "Couldn't change Wi-Fi state."
+    return "Unsupported Wi-Fi action."
+
+
+def bluetooth_control(action):
+    """Inspect or toggle Bluetooth power via bluetoothctl."""
+    bt = shutil.which("bluetoothctl")
+    if not bt:
+        return "Bluetooth control requires bluetoothctl."
+    try:
+        if action == "status":
+            res = subprocess.run(
+                [bt, "show"],
+                capture_output=True, text=True, check=True, timeout=3, env=_clean_env(),
+            )
+            powered = re.search(r"Powered:\s*(yes|no)", res.stdout, re.IGNORECASE)
+            if powered:
+                return "Bluetooth is on." if powered[1].casefold() == "yes" else "Bluetooth is off."
+            return "Bluetooth status is unknown."
+        if action in {"on", "off"}:
+            subprocess.run(
+                [bt, "power", action],
+                check=True, timeout=4, env=_clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            return f"Bluetooth turned {action}."
+    except (OSError, subprocess.SubprocessError):
+        return "Couldn't change Bluetooth state."
+    return "Unsupported Bluetooth action."
+
+
+def color_scheme_control(mode):
+    """Get, toggle, or set GNOME light/dark appearance via gsettings."""
+    gsettings = shutil.which("gsettings")
+    if not gsettings:
+        return "Appearance theme control requires gsettings (GNOME)."
+    schema = "org.gnome.desktop.interface"
+    key = "color-scheme"
+    try:
+        if mode == "toggle":
+            cur = subprocess.run(
+                [gsettings, "get", schema, key],
+                capture_output=True, text=True, check=True, timeout=2, env=_clean_env(),
+            )
+            mode = "light" if "prefer-dark" in cur.stdout else "dark"
+        target = "prefer-dark" if mode == "dark" else "default"
+        subprocess.run(
+            [gsettings, "set", schema, key, target],
+            check=True, timeout=2, env=_clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return "Switched desktop to dark mode." if mode == "dark" else "Switched desktop to light mode."
+    except (OSError, subprocess.SubprocessError):
+        return "Couldn't change desktop color scheme."
+
+
+def lock_screen():
+    """Lock the current desktop session safely."""
+    loginctl = shutil.which("loginctl")
+    if loginctl:
+        try:
+            subprocess.run(
+                [loginctl, "lock-session"],
+                check=True, timeout=3, env=_clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            return "Screen locked."
+        except (OSError, subprocess.SubprocessError):
+            pass
+    screensaver = shutil.which("xdg-screensaver")
+    if screensaver:
+        try:
+            subprocess.run(
+                [screensaver, "lock"],
+                check=True, timeout=3, env=_clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            return "Screen locked."
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return "Screen lock tool is unavailable."
+
+
+def power_action(action):
+    """Execute a confirmed systemd power action (suspend, reboot, poweroff)."""
+    if action not in {"suspend", "reboot", "poweroff"}:
+        return "Unsupported power action."
+    systemctl = shutil.which("systemctl")
+    if not systemctl:
+        return "systemctl is unavailable."
+    try:
+        subprocess.Popen(
+            [systemctl, action],
+            env=_clean_env(), start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return f"Could not execute {action}."
+    return {
+        "suspend": "Putting system to sleep.",
+        "reboot": "Restarting system.",
+        "poweroff": "Shutting down system.",
+    }[action]

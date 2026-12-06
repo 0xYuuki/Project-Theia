@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -190,3 +190,104 @@ def convert_reply(command):
         formatted = f"{rounded:g}"
     src_disp = f"{int(val)}" if val == int(val) else f"{val:g}"
     return f"{src_disp} {src_label} is {formatted} {dst_label}."
+
+
+_WEEKDAYS = {
+    "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
+    "friday": 4, "saturday": 5, "sunday": 6,
+}
+
+_HOLIDAYS = {
+    "christmas": (12, 25),
+    "christmas day": (12, 25),
+    "xmas": (12, 25),
+    "new year": (1, 1),
+    "new years": (1, 1),
+    "new year's": (1, 1),
+    "new year's day": (1, 1),
+    "new years day": (1, 1),
+    "halloween": (10, 31),
+    "valentine's day": (2, 14),
+    "valentines day": (2, 14),
+    "valentines": (2, 14),
+}
+
+
+def _parse_target_date(raw, today):
+    key = " ".join(raw.split()).strip(" .?!").casefold()
+    if key in _HOLIDAYS:
+        month, day = _HOLIDAYS[key]
+        candidate = date(today.year, month, day)
+        return candidate if candidate >= today else date(today.year + 1, month, day)
+    if key in _WEEKDAYS:
+        target_wd = _WEEKDAYS[key]
+        delta = (target_wd - today.weekday()) % 7
+        return today + timedelta(days=delta or 7)
+    try:
+        return date.fromisoformat(key)
+    except ValueError:
+        pass
+    cleaned_raw = raw.strip(" .?!")
+    for fmt in ("%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%b %d %Y"):
+        try:
+            return datetime.strptime(cleaned_raw, fmt).date()
+        except ValueError:
+            continue
+    for fmt in ("%B %d %Y", "%b %d %Y"):
+        for year in (today.year, today.year + 1):
+            try:
+                candidate = datetime.strptime(f"{cleaned_raw} {year}", fmt).date()
+            except ValueError:
+                continue
+            if candidate >= today:
+                return candidate
+    return None
+
+
+def date_math_reply(command, *, today=None):
+    """Answer offline relative date arithmetic and countdowns."""
+    clean = " ".join(command.split()).rstrip(" .?!")
+    base = datetime.now().date() if today is None else today
+
+    offset_match = re.fullmatch(
+        r"what (?:date|day)(?: is it| is| will it be)? (?:in )?(\d+)\s+(day|days|week|weeks)\s+(from now|from today|ahead|ago|back)",
+        clean,
+        re.IGNORECASE,
+    ) or re.fullmatch(
+        r"what (?:date|day) (?:is it|is|will it be) in (\d+)\s+(day|days|week|weeks)",
+        clean,
+        re.IGNORECASE,
+    )
+    if offset_match:
+        count = int(offset_match[1])
+        if count > 36500:
+            return "Use a smaller number of days or weeks."
+        days = count * 7 if offset_match[2].casefold().startswith("week") else count
+        direction = (offset_match[3].casefold() if len(offset_match.groups()) >= 3 else "")
+        if direction in {"ago", "back"}:
+            target = base - timedelta(days=days)
+            return f"{count} {offset_match[2].casefold()} ago was {target:%A, %B %d, %Y}."
+        target = base + timedelta(days=days)
+        return f"In {count} {offset_match[2].casefold()}, it will be {target:%A, %B %d, %Y}."
+
+    until_match = re.fullmatch(
+        r"(?:how many days(?: are there)?|days|countdown)(?: until| till| to)\s+(.+)",
+        clean,
+        re.IGNORECASE,
+    )
+    if until_match:
+        target = _parse_target_date(until_match[1], base)
+        if target is None:
+            return None
+        diff = (target - base).days
+        formatted = f"{target:%B %d, %Y}"
+        if diff == 0:
+            return f"{formatted} is today."
+        if diff == 1:
+            return f"There is 1 day until {formatted}."
+        if diff > 1:
+            return f"There are {diff} days until {formatted}."
+        past = abs(diff)
+        noun = "day" if past == 1 else "days"
+        return f"{formatted} was {past} {noun} ago."
+    return None

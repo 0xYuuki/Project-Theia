@@ -13,8 +13,11 @@ from pathlib import Path
 
 import psutil
 
-from theia.conversions import convert_reply, timezone_reply
-from theia.desktop import adjust_brightness, get_brightness, media_control, set_brightness
+from theia.conversions import convert_reply, date_math_reply, timezone_reply
+from theia.desktop import (
+    adjust_brightness, bluetooth_control, color_scheme_control, get_brightness, lock_screen, media_control,
+    set_brightness, wifi_control,
+)
 from theia.preferences import DEFAULT_TIME_FORMAT
 
 
@@ -274,6 +277,38 @@ def normalize_command(message, *, preserve_case=False):
     return command.rstrip(".!? ")
 
 
+_HELP_TOPICS = {
+    "system": (
+        "System & hardware: check CPU, RAM, disk, battery, uptime, IP, top processes, "
+        "set volume to 50%, mute/unmute, dark/light mode, turn wifi/bluetooth on/off, lock screen, suspend/reboot/shutdown."
+    ),
+    "tasks": (
+        "Tasks, notes & reminders: add task ..., show my tasks, complete task 1, "
+        "take a note: ..., read my notes, remind me in 20 minutes to ..., start pomodoro, focus stats, undo."
+    ),
+    "files": (
+        "Files & knowledge: drop/attach a PDF/TXT/MD file, index folder ~/Notes, "
+        "search docs for ..., ask my docs ..., bookmark docs as https://..., export chat."
+    ),
+    "clipboard": (
+        "Clipboard tools: explain the text I copied, clipboard word count, format json in clipboard, "
+        "clean url in clipboard, show clipboard history, explain clipboard item 2, explain my screen."
+    ),
+    "focus": (
+        "Focus & time: start pomodoro, take a break, focus stats, start stopwatch, lap, stop stopwatch, "
+        "what time is it in Tokyo, convert 5 km to miles, how many days until Dec 25."
+    ),
+    "shortcuts": (
+        "Shortcuts: Ctrl+K command palette, Ctrl+Space record/stop, Ctrl+H hands-free, "
+        "Ctrl+M speak replies, Ctrl+Shift+S stop speaking, Ctrl+L clear chat, Esc cancel."
+    ),
+    "voice": (
+        "Voice controls: list voices, switch voice to ..., preview voice, speak replies, "
+        "hands-free mode, audio chimes, custom routines (create routine ...)."
+    ),
+}
+
+
 def local_reply(message, launcher=launch, *, preferences=None, recorded=False, bookmarks=None):
     command = normalize_command(message)
     if preferences is not None:
@@ -300,9 +335,14 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False, b
         return (
             "Try check CPU, check RAM, check disk, check battery, check uptime, check IP, top processes, "
             "what time is it, what day is it, check volume, set volume to 50%, take a note: ..., "
-            "set a timer for 10 minutes, calculate 15% of 240, clear chat, "
-            "or open firefox, files, terminal, calculator, editor, or settings."
+            "add task ..., set a timer for 10 minutes, calculate 15% of 240, clear chat, "
+            "or open firefox, files, terminal, calculator, editor, or settings. "
+            "Say 'help system', 'help tasks', 'help focus', 'help files', 'help clipboard', 'help voice', or 'help shortcuts' for more."
         )
+    if topic_match := re.fullmatch(r"help (?:with )?(system|tasks|todos|notes|reminders|files|docs|clipboard|focus|time|shortcuts|voice)", command):
+        topic = topic_match[1]
+        alias = {"todos": "tasks", "notes": "tasks", "reminders": "tasks", "docs": "files", "time": "focus"}.get(topic, topic)
+        return _HELP_TOPICS[alias]
     if command.startswith("open "):
         app = re.sub(r"^(?:the|a|my)\s+", "", command[5:].strip())
         app = APP_ALIASES.get(app, app)
@@ -422,11 +462,33 @@ def local_reply(message, launcher=launch, *, preferences=None, recorded=False, b
         return adjust_brightness(-step)
     if match := re.fullmatch(r"set (?:the )?(?:screen )?brightness (?:to )?(\d{1,3})\s*(?:%|percent)?", command):
         return set_brightness(int(match[1]))
+    if command in {"check wifi", "wifi status", "is wifi on"}:
+        return wifi_control("status")
+    if command in {"turn on wifi", "enable wifi", "wifi on"}:
+        return wifi_control("on")
+    if command in {"turn off wifi", "disable wifi", "wifi off"}:
+        return wifi_control("off")
+    if command in {"check bluetooth", "bluetooth status", "is bluetooth on"}:
+        return bluetooth_control("status")
+    if command in {"turn on bluetooth", "enable bluetooth", "bluetooth on"}:
+        return bluetooth_control("on")
+    if command in {"turn off bluetooth", "disable bluetooth", "bluetooth off"}:
+        return bluetooth_control("off")
+    if command in {"dark mode", "enable dark mode", "turn on dark mode", "switch to dark mode"}:
+        return color_scheme_control("dark")
+    if command in {"light mode", "enable light mode", "turn on light mode", "switch to light mode"}:
+        return color_scheme_control("light")
+    if command in {"toggle dark mode", "toggle theme", "switch theme"}:
+        return color_scheme_control("toggle")
+    if command in {"lock screen", "lock my screen", "lock computer", "lock my pc"}:
+        return lock_screen()
     time_format = preferences.time_format if preferences is not None else DEFAULT_TIME_FORMAT
     if tz_answer := timezone_reply(orig_command, time_format=time_format):
         return tz_answer
     if conv_answer := convert_reply(orig_command):
         return conv_answer
+    if date_answer := date_math_reply(orig_command):
+        return date_answer
     if math_answer := safe_math_reply(orig_command):
         return math_answer
     return None

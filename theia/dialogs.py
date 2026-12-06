@@ -67,6 +67,7 @@ class SettingsDialog(QDialog):
             ("online_skills", "Online weather & web lookup"),
             ("clipboard_history", "Keep recent clipboard history (in memory)"),
             ("system_alerts", "Low battery & high disk alerts"),
+            ("briefing_on_launch", "Daily briefing on launch"),
         ):
             toggle = QCheckBox(caption)
             toggle.setChecked(bool(preferences.get(name)))
@@ -307,3 +308,91 @@ class RecapsDialog(QDialog):
             self.status.setText(str(error))
         else:
             self.refresh()
+
+
+class CommandPaletteDialog(QDialog):
+    DEFAULT_COMMANDS = (
+        ("Daily briefing", "daily briefing"),
+        ("Show my tasks", "show my tasks"),
+        ("Add task…", "add task "),
+        ("Take a note…", "take a note: "),
+        ("Read my notes", "read my notes"),
+        ("Start pomodoro (25 min)", "start pomodoro"),
+        ("Take a 5-minute break", "take a break"),
+        ("Focus stats", "focus stats"),
+        ("Start stopwatch", "start stopwatch"),
+        ("Stopwatch lap", "lap"),
+        ("Stop stopwatch", "stop stopwatch"),
+        ("Check CPU, RAM & disk / processes", "top processes"),
+        ("Check Wi-Fi", "check wifi"),
+        ("Toggle dark mode", "toggle dark mode"),
+        ("Lock screen", "lock screen"),
+        ("List bookmarks", "list bookmarks"),
+        ("List routines", "list routines"),
+        ("List Piper voices", "list voices"),
+        ("Clipboard word count", "clipboard word count"),
+        ("Format JSON in clipboard", "format json in clipboard"),
+        ("Clean URL in clipboard", "clean url in clipboard"),
+        ("Export chat transcript", "export chat"),
+        ("Undo last action", "undo"),
+    )
+
+    def __init__(self, assistant, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Command palette")
+        self.setMinimumSize(460, 360)
+        self.selected_command = ""
+        self._entries = []
+
+        layout = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter commands, bookmarks, and routines…")
+        self.search.setAccessibleName("Filter commands")
+        self.search.textChanged.connect(self.populate)
+        self.search.returnPressed.connect(self.accept_selected)
+        layout.addWidget(self.search)
+
+        self.results = QListWidget()
+        self.results.setAccessibleName("Matching commands")
+        self.results.itemDoubleClicked.connect(lambda _item: self.accept_selected())
+        layout.addWidget(self.results, 1)
+
+        actions = QHBoxLayout()
+        actions.addStretch()
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        run_btn = QPushButton("Select")
+        run_btn.clicked.connect(self.accept_selected)
+        actions.addWidget(cancel_btn)
+        actions.addWidget(run_btn)
+        layout.addLayout(actions)
+
+        self._entries.extend(self.DEFAULT_COMMANDS)
+        bookmarks = getattr(assistant, "bookmarks", None)
+        if bookmarks is not None:
+            for key in bookmarks.list():
+                self._entries.append((f"Bookmark: {key}", f"open {key}"))
+        routines = getattr(assistant, "routines", None)
+        if routines is not None:
+            for routine in routines.list():
+                self._entries.append((f"Routine: {routine.trigger}", routine.trigger))
+
+        self.populate("")
+        self.search.setFocus()
+
+    def populate(self, query):
+        needle = " ".join(query.casefold().split())
+        self.results.clear()
+        for label, cmd in self._entries:
+            if not needle or needle in label.casefold() or needle in cmd.casefold():
+                item = QListWidgetItem(f"{label}  —  {cmd}")
+                item.setData(Qt.ItemDataRole.UserRole, cmd)
+                self.results.addItem(item)
+        if self.results.count() > 0:
+            self.results.setCurrentRow(0)
+
+    def accept_selected(self):
+        item = self.results.currentItem()
+        if item is not None:
+            self.selected_command = item.data(Qt.ItemDataRole.UserRole) or ""
+            self.accept()

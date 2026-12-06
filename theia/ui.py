@@ -196,6 +196,7 @@ class Window(QMainWindow):
         self.alert_cooldowns = {}
         self.last_heard = ""
         self.correcting = False
+        self.queued_prompt = None
         self.reminders_dialog = None
         self.reminders_error = False
         self.announcements = Queue()
@@ -733,7 +734,12 @@ class Window(QMainWindow):
             self.reminders_dialog.refresh()
 
     def choose_attachment(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Attach a local file", "", "Documents (*.pdf *.txt *.md *.markdown)")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Attach a local file",
+            "",
+            "Supported files (*.pdf *.txt *.md *.markdown *.csv *.json *.py *.js *.ts *.html *.xml *.yaml *.yml *.toml *.ini *.log *.rst *.sh *.sql *.png *.jpg *.jpeg *.webp);;All files (*)",
+        )
         if path:
             self.change_attachment(path)
 
@@ -758,8 +764,14 @@ class Window(QMainWindow):
     def show_attachment(self, name):
         if not self.closing:
             self.file_label.setText(self.file_label.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 220))
-            self.file_label.setToolTip(name)
+            self.file_label.setToolTip(f"Attached: {name}" if name else "")
             self.remove_file.setVisible(bool(name))
+            if name:
+                self.entry.setPlaceholderText(f"Ask about {name} (or click Send to summarize)…")
+                self.add_message("System", f"Attached {name}. Type your prompt and press Send, or press Send alone to summarize.")
+                self.entry.setFocus()
+            else:
+                self.entry.setPlaceholderText(f"Ask or command {NAME}…")
 
     def add_message(self, sender, text):
         if self.closing:
@@ -808,14 +820,26 @@ class Window(QMainWindow):
 
     def submit(self):
         message = self.entry.text().strip()
-        if message and self.job is None:
-            corrected = self.correcting
-            self.cancel_correction()
-            self.send_message(message, corrected=corrected)
+        if self.job is not None:
+            if self.job.attachment and message:
+                corrected = self.correcting
+                self.cancel_correction()
+                self.queued_prompt = (message, corrected)
+            return
+        if not message:
+            if getattr(self.assistant, "document", None) is not None:
+                message = "Summarize the attached file."
+            else:
+                return
+        corrected = self.correcting
+        self.cancel_correction()
+        self.send_message(message, corrected=corrected)
 
     def send_message(self, message, *, corrected=False):
         if self.job is None:
-            self.add_message("You", message)
+            doc = getattr(self.assistant, "document", None)
+            shown = f"{message}\n[File: {doc.name}]" if doc is not None else message
+            self.add_message("You", shown)
             self.start_job(message, None, corrected=corrected)
 
     def microphone(self):
@@ -895,12 +919,19 @@ class Window(QMainWindow):
         self.mic.style().polish(self.mic)
 
     def finish_job(self):
+        was_attachment_job = self.job is not None and bool(self.job.attachment)
         self.job = None
         if self.closing:
             self.close()
             return
         self.set_busy(False)
         self.set_status("Ready")
+        if self.queued_prompt is not None:
+            queued_msg, queued_corr = self.queued_prompt
+            self.queued_prompt = None
+            if not was_attachment_job or getattr(self.assistant, "document", None) is not None:
+                self.send_message(queued_msg, corrected=queued_corr)
+                return
         self.start_background_work()
 
     def toggle_listening(self, enabled):

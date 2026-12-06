@@ -598,6 +598,8 @@ class WindowTests(unittest.TestCase):
             self.wait_until(lambda: window.listener is None)
 
     def test_whisper_recordings_use_offline_commands_even_with_an_api_key(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
         with (
             patch.dict(os.environ, {}, clear=True),
             patch("theia.assistant.dotenv_values", return_value={
@@ -607,7 +609,7 @@ class WindowTests(unittest.TestCase):
             patch("theia.whisper.shutil.which", return_value="/path/to/whisper-cli"),
             patch("theia.whisper.Path.is_file", return_value=True),
         ):
-            self.assistant = Assistant()
+            self.assistant = Assistant(preferences=Preferences(Path(directory.name) / "preferences.json"))
             self.assistant.client = Mock()
             self.assistant.client.responses.create.return_value = SimpleNamespace(output_text="Cloud reply")
             self.assistant.whisper.transcribe = Mock()

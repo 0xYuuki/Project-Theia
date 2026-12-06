@@ -925,8 +925,15 @@ class Assistant:
             if self.ollama is None:
                 raise AssistantError("Enable local Ollama chat to ask about files.")
             with checking() if checking is not None else nullcontext():
+                doc_kwargs = {}
+                if getattr(self.document, "image_bytes", None) is not None and not self.document.excerpts:
+                    doc_kwargs = {"vision_model": self.vision_model, "host": self.ollama_host}
                 answer, evidence = self.document.answer(
-                    self.ollama, message, self.document_context, short=self.preferences.get("answer_length") == "short",
+                    self.ollama,
+                    message,
+                    self.document_context,
+                    short=self.preferences.get("answer_length") == "short",
+                    **doc_kwargs,
                 )
             if cancel is not None and cancel.is_set():
                 raise OperationCancelled

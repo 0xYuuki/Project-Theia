@@ -14,6 +14,12 @@ MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_TEXT = 500_000
 MAX_PAGES = 100
 CHUNK_SIZE = 650
+TEXT_EXTENSIONS = {
+    ".txt", ".md", ".markdown", ".csv", ".json", ".py", ".js", ".ts", ".jsx", ".tsx",
+    ".html", ".htm", ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf",
+    ".log", ".rst", ".sh", ".sql", ".java", ".c", ".cpp", ".h", ".rs", ".go",
+}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 TERMS = re.compile(r"[^\W_]+", re.UNICODE)
 STOP_WORDS = set(
     "a about an and are as at be by can could did do does for from give how i in is it me "
@@ -62,13 +68,14 @@ def words(text):
 class Document:
     name: str
     excerpts: tuple[Excerpt, ...]
+    image_bytes: bytes | None = None
 
     @classmethod
     def load(cls, path, *, cancel=None):
         path = Path(path).absolute()
         suffix = path.suffix.casefold()
-        if suffix not in {".pdf", ".txt", ".md", ".markdown"}:
-            raise AssistantError("Choose a PDF, TXT, or Markdown file.")
+        if suffix != ".pdf" and suffix not in TEXT_EXTENSIONS and suffix not in IMAGE_EXTENSIONS:
+            raise AssistantError("Choose a PDF, TXT, or Markdown file (or code/data text or image).")
         if not path.is_file():
             raise AssistantError("Choose a regular local file.")
         try:
@@ -78,6 +85,12 @@ class Document:
             raise AssistantError("Theia couldn't read that file.") from error
         if len(raw) > MAX_FILE_BYTES:
             raise AssistantError("Choose a file under 10 MB.")
+        if suffix in IMAGE_EXTENSIONS:
+            from theia.vision import ocr_image_bytes
+
+            ocr_text = ocr_image_bytes(raw, cancel=cancel)
+            excerpts = tuple(split_excerpt(ocr_text)) if ocr_text else ()
+            return cls(path.name, excerpts, image_bytes=raw)
         if suffix == ".pdf":
             raw = extract_pdf(raw, cancel)
             text = raw.decode("utf-8-sig", errors="replace")
@@ -102,7 +115,21 @@ class Document:
             raise AssistantError("No readable text was found. Scanned PDFs need a text layer first.")
         return cls(path.name, excerpts)
 
-    def answer(self, ollama, question, previous, *, short=False):
+    def answer(self, ollama, question, previous, *, short=False, vision_model="", host=None):
+        if self.image_bytes is not None and not self.excerpts:
+            if vision_model:
+                from theia.vision import vision_ollama_reply
+
+                answer = vision_ollama_reply(
+                    vision_model,
+                    self.image_bytes,
+                    host=host,
+                    prompt=question or "Describe this image concisely.",
+                )
+                return answer, ()
+            raise AssistantError(
+                f"Attached image {self.name}, but no text was extracted. Install tesseract or configure THEIA_VISION_MODEL in .env to analyze images."
+            )
         query = words(question)
         if query & DATE_TERMS:
             query |= DATE_TERMS

@@ -134,7 +134,7 @@ Teach Theia persistent facts about yourself anytime with “Remember that my nam
 
 ### Ask questions about a file
 
-Click **+ File** or drop one PDF, TXT, or Markdown file into the window. Ask a question about it, then use the page or line references in the answer to check the source. **×** removes the file and returns to regular chat. Theia uses local Ollama for file questions and local Whisper for voice input while a file is attached.
+Click **+ File** or drop a PDF, TXT, Markdown, code/data text file (`.py`, `.json`, `.csv`, `.log`, `.yaml`, etc.), or image (`.png`, `.jpg`, `.webp`) into the window. Ask a question about it (or click **Send** with an empty box to summarize), then use the page or line references in the answer to check the source. **×** removes the file and returns to regular chat. Theia uses local Ollama for file questions and local Whisper for voice input while a file is attached.
 
 On Fedora, install `poppler-utils` for PDF support with `sudo dnf install poppler-utils`. PDFs need a searchable text layer. Files can be up to 10 MB, 100 PDF pages, and 500,000 extracted characters. Save TXT and Markdown files as UTF-8.
 

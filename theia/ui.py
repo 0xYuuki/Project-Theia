@@ -33,6 +33,7 @@ class JobSignals(QObject):
     heard = Signal(str)
     attached = Signal(str)
     recap = Signal(str)
+    action = Signal(str)
     finished = Signal()
 
 
@@ -80,6 +81,12 @@ class Job(QRunnable):
                 )
                 self.signals.message.emit("System", "Sound check passed. Spoken interruption is on for this session.")
                 return
+            if self.action == "build_model":
+                self.signals.status.emit("Building AI")
+                target = self.assistant.build_persona_model()
+                if not self.cancel.is_set():
+                    self.signals.message.emit("System", f"Custom AI persona '{target}' built and activated.")
+                return
             if self.attachment is not None:
                 name = self.assistant.set_document(self.attachment or None, cancel=self.cancel)
                 self.signals.attached.emit(name)
@@ -105,8 +112,11 @@ class Job(QRunnable):
             )
             if self.cancel.is_set():
                 return
+            reply_action = getattr(answer, "action", None)
+            if reply_action:
+                self.signals.action.emit(reply_action)
             self.signals.message.emit(NAME, answer.text)
-            if self.voice:
+            if self.voice and reply_action != "voice_off" and answer.speech:
                 self.signals.status.emit("Speaking")
                 speak(answer.speech, cancel=self.playback, length_scale=self.assistant.speaking_pace(message))
         except OperationCancelled:
@@ -212,7 +222,42 @@ class Window(QMainWindow):
         self.clear_shortcut.activated.connect(self.clear_chat)
         self.escape_shortcut = QShortcut(QKeySequence("Escape"), self)
         self.escape_shortcut.activated.connect(self.handle_escape)
+        self.record_shortcut = QShortcut(QKeySequence("Ctrl+Space"), self)
+        self.record_shortcut.activated.connect(self.toggle_record_shortcut)
+        self.hands_free_shortcut = QShortcut(QKeySequence("Ctrl+H"), self)
+        self.hands_free_shortcut.activated.connect(self.toggle_hands_free_shortcut)
+        self.speak_shortcut = QShortcut(QKeySequence("Ctrl+M"), self)
+        self.speak_shortcut.activated.connect(self.voice.toggle)
+        prefs = getattr(self.assistant, "preferences", None)
+        if prefs is not None:
+            if prefs.get("speak_by_default"):
+                self.voice.setChecked(True)
+            if prefs.get("hands_free_startup") and self.hands_free.isEnabled():
+                self.hands_free.setChecked(True)
         self.entry.setFocus()
+
+    def toggle_record_shortcut(self):
+        if self.mic.isEnabled():
+            self.microphone()
+
+    def toggle_hands_free_shortcut(self):
+        if self.hands_free.isEnabled():
+            self.hands_free.toggle()
+
+    def apply_reply_action(self, action):
+        if self.closing:
+            return
+        if action == "voice_on":
+            self.voice.setChecked(True)
+        elif action == "voice_off":
+            self.voice.setChecked(False)
+        elif action == "hands_free_on":
+            if self.hands_free.isEnabled():
+                self.hands_free.setChecked(True)
+        elif action == "hands_free_off":
+            self.hands_free.setChecked(False)
+        elif action == "clear_chat":
+            self.transcript.clear()
 
     def clear_chat(self):
         if self.closing:
@@ -404,7 +449,12 @@ class Window(QMainWindow):
 
     def show_settings(self):
         interruption = self.assistant.interruption
-        dialog = SettingsDialog(self.assistant.preferences, self, interruption=interruption.route is not None)
+        dialog = SettingsDialog(
+            self.assistant.preferences,
+            self,
+            interruption=interruption.route is not None,
+            ollama_enabled=getattr(self.assistant, "ollama", None) is not None,
+        )
         dialog.exec()
         action = dialog.audio_action
         dialog.deleteLater()
@@ -417,6 +467,11 @@ class Window(QMainWindow):
                 self.start_job("", None, action="sound_check")
             else:
                 self.add_message("System", "Wait for the current turn to finish before running the sound check.")
+        elif action == "build_model":
+            if self.job is None:
+                self.start_job("", None, action="build_model")
+            else:
+                self.add_message("System", "Wait for the current turn to finish before building the custom model.")
 
     def show_recaps(self):
         dialog = RecapsDialog(self.assistant.recaps, self)
@@ -597,6 +652,7 @@ class Window(QMainWindow):
         self.job.signals.heard.connect(self.add_voice_transcript)
         self.job.signals.attached.connect(self.show_attachment)
         self.job.signals.recap.connect(self.review_recap)
+        self.job.signals.action.connect(self.apply_reply_action)
         self.job.signals.status.connect(self.set_status)
         self.job.signals.finished.connect(self.finish_job)
         self.set_busy(True)
@@ -678,6 +734,7 @@ class Window(QMainWindow):
         self.listener.signals.status.connect(self.listener_status)
         self.listener.signals.message.connect(self.listener_message)
         self.listener.signals.heard.connect(self.listener_heard)
+        self.listener.signals.action.connect(self.apply_reply_action)
         self.listener.signals.failed.connect(self.listener_failed)
         self.listener.signals.finished.connect(self.finish_listening)
         self.set_status("Waiting for wake phrase")

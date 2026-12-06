@@ -13,7 +13,9 @@ python3 -m venv .venv
 .venv/bin/python main.py
 ```
 
-Try `help`, `check CPU`, `check RAM`, `check disk`, `check battery`, `check uptime`, `check IP`, `top processes`, `what time is it`, `what day is it`, `check volume`, `set volume to 50%`, `calculate 15% of 240`, or `open firefox`. The launcher also accepts `files`, `terminal`, `calculator`, `editor`, and `settings` when a supported app is installed. You can also press **Esc** to cancel an active turn or speech, and **Ctrl+L** to clear the conversation.
+Try `help`, `what can you do`, `check CPU`, `check RAM`, `check disk`, `check battery`, `check uptime`, `check IP`, `top processes`, `what time is it`, `what day is it`, `check volume`, `set volume to 50%`, `calculate 15% of 240`, or `open firefox`. The launcher also accepts `files`, `terminal`, `calculator`, `editor`, and `settings` when a supported app is installed.
+
+Keyboard shortcuts: **Ctrl+Space** to record/stop, **Ctrl+H** to toggle hands-free, **Ctrl+M** to toggle speak replies, **Ctrl+Shift+S** to stop speaking, **Ctrl+L** to clear conversation, and **Esc** to cancel active work.
 
 ## Use offline voice commands
 
@@ -124,6 +126,12 @@ THEIA_VOICE_BACKEND=whisper
 
 With **Local AI** displayed, type a question or speak one using **Record** or a wake phrase. Theia tries desktop commands first. The local model handles other questions and keeps up to six recent AI exchanges in memory for follow-ups. With **Speak** on, Theia gives you a short spoken answer and leaves the full response in the chat. For a smaller model, pull `qwen2.5:1.5b-instruct`, update `THEIA_OLLAMA_MODEL`, and restart Theia.
 
+### Personalize Theia's AI persona & memory
+
+Open **Settings → Build Theia AI persona (Ollama)** (or say “Build your custom model”) while Ollama is running to create a tailored `theia:latest` Ollama model from your base model with Theia's identity, voice-concise style, and action guardrails baked in.
+
+Teach Theia persistent facts about yourself anytime with “Remember that my name is ...” or “Remember I work with Python,” inspect with “What do you remember about me?”, and remove with “Forget ...” or “Clear my memory.” You can also toggle **Speak replies on launch** and **Start hands-free listening on launch** in **Settings** for zero-click voice operation.
+
 ### Ask questions about a file
 
 Click **+ File** or drop one PDF, TXT, or Markdown file into the window. Ask a question about it, then use the page or line references in the answer to check the source. **×** removes the file and returns to regular chat. Theia uses local Ollama for file questions and local Whisper for voice input while a file is attached.
@@ -138,7 +146,7 @@ Open **Recaps → Save recap** to draft a recap of the recent local chat. Edit t
 
 ## Timers and reminders
 
-Say or type “Set a timer for 10 minutes,” “Remind me in 20 minutes to check the oven,” “Remind me at 6 PM to check the oven,” or “Remind me to check the oven in 20 minutes.” A clock time means the next occurrence in your local time. Say or type “What are my reminders?” or open **Reminders** to see or cancel pending items.
+Say or type “Set a timer for 10 minutes,” “Remind me in 20 minutes to check the oven,” “Remind me at 6 PM to check the oven,” or “Remind me to check the oven in 20 minutes.” A clock time means the next occurrence in your local time. Say or type “What are my reminders?”, “Cancel my reminder about the oven,” “Cancel last reminder,” or open **Reminders** to see or cancel pending items.
 
 ### Quick notes
 

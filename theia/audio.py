@@ -18,11 +18,11 @@ from theia.process import run_process
 VOICE_MODEL = Path(__file__).resolve().parents[1] / ".piper-voices" / "en_US-kristin-medium.onnx"
 FRAME_MS = 20
 LEAD_FRAMES = 15
-MAX_CLIP_FRAMES = 400
+MAX_CLIP_FRAMES = 750
 
 
-def record(stop, seconds=5, *, snapshot=None):
-    wav = listen_for_speech(stop, snapshot=snapshot, duration=seconds)
+def record(stop, seconds=12, *, snapshot=None):
+    wav = listen_for_speech(stop, start_timeout=6, snapshot=snapshot, duration=seconds)
     if wav is None:
         raise NoSpeechDetected("No speech was detected. Try again.")
     return wav

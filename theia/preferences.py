@@ -9,9 +9,22 @@ from theia.errors import AssistantError
 
 
 DEFAULT_TIME_FORMAT = 24
-DEFAULTS = {"time_format": DEFAULT_TIME_FORMAT, "answer_length": "default", "speaking_speed": "normal"}
-OPTIONS = {"time_format": (12, 24), "answer_length": ("default", "short"),
-           "speaking_speed": ("normal", "slower", "faster")}
+DEFAULTS = {
+    "time_format": DEFAULT_TIME_FORMAT,
+    "answer_length": "default",
+    "speaking_speed": "normal",
+    "hands_free_startup": False,
+    "speak_by_default": False,
+    "ollama_persona": "default",
+}
+OPTIONS = {
+    "time_format": (12, 24),
+    "answer_length": ("default", "short"),
+    "speaking_speed": ("normal", "slower", "faster"),
+    "hands_free_startup": (False, True),
+    "speak_by_default": (False, True),
+    "ollama_persona": ("default", "theia"),
+}
 
 
 class Preferences:

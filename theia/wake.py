@@ -32,6 +32,7 @@ class WakeSignals(QObject):
     status = Signal(str)
     message = Signal(str, str)
     heard = Signal(str)
+    action = Signal(str)
     failed = Signal(str)
     finished = Signal()
 
@@ -107,9 +108,20 @@ class WakeJob(QRunnable):
                 except AssistantError as error:
                     self.signals.message.emit("System", str(error))
                     return
+                action = getattr(answer, "action", None)
+                if action == "voice_off":
+                    self.voice = False
+                    spoken = False
+                elif action == "voice_on":
+                    self.voice = True
+                    spoken = True
+                if action:
+                    self.signals.action.emit(action)
                 self.respond(
                     answer.text, speech=answer.speech if spoken else "", message=command,
                 )
+                if action == "hands_free_off":
+                    return
 
             transcript = self.hear(FOLLOW_UP_STATUS, start_timeout=12, prompt=reminder_turn.transcription_prompt)
             if not transcript or self.stop.is_set():

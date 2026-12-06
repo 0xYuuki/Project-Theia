@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import wave
@@ -15,7 +16,29 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCAL_INSTALL = ROOT / ".whisper-cpp"
 ACCURATE_MODEL = "ggml-small.en-q5_1.bin"
 FAST_MODEL = "ggml-base.en.bin"
-COMMAND_TERMS = "Theia, CPU, RAM, memory, disk, Firefox, terminal, calculator."
+COMMAND_TERMS = (
+    "Theia, CPU, RAM, memory, disk, battery, uptime, volume, mute, unmute, "
+    "notes, reminder, timer, remember, forget, cancel, Firefox, terminal, calculator, editor, settings."
+)
+HALLUCINATION_TAGS = re.compile(r"^(?:\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|\s)+$")
+HALLUCINATION_PHRASES = {
+    "thanks for watching",
+    "thank you for watching",
+    "please subscribe",
+    "like and subscribe",
+}
+
+
+def is_hallucination(text):
+    clean = " ".join((text or "").split()).strip()
+    if not clean or not re.search(r"[a-zA-Z0-9]", clean):
+        return True
+    if HALLUCINATION_TAGS.fullmatch(clean):
+        return True
+    normalized = clean.casefold().rstrip(".!?, ")
+    if normalized in HALLUCINATION_PHRASES or normalized.startswith("subtitles by "):
+        return True
+    return False
 
 
 def is_silent_wav(wav):
@@ -89,7 +112,7 @@ class WhisperTranscriber:
         if result is None:
             result = self.transcribe_on_cpu(args, wav, env, timeout, cancel)
         text = " ".join(result.stdout.decode("utf-8", errors="replace").split())
-        if not text:
+        if is_hallucination(text):
             raise NoSpeechDetected("No speech was detected. Try again.")
         return text
 

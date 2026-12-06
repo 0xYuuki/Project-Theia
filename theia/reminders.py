@@ -68,6 +68,34 @@ class Reminders:
         with self.database() as db:
             db.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
 
+    def cancel_matching(self, query):
+        term = " ".join(query.split()).strip().casefold()
+        if not term or not self.path.exists():
+            return []
+        with self.database() as db:
+            rows = db.execute("SELECT id, due, label FROM reminders ORDER BY due, id").fetchall()
+            matches = [Reminder(*row) for row in rows if term in row[2].casefold()]
+            if not matches:
+                return []
+            db.executemany("DELETE FROM reminders WHERE id = ?", [(item.id,) for item in matches])
+            return matches
+
+    def cancel_last(self):
+        if not self.path.exists():
+            return None
+        with self.database() as db:
+            row = db.execute("SELECT id, due, label FROM reminders ORDER BY id DESC LIMIT 1").fetchone()
+            if row is None:
+                return None
+            db.execute("DELETE FROM reminders WHERE id = ?", (row[0],))
+            return Reminder(*row)
+
+    def cancel_all(self):
+        if not self.path.exists():
+            return 0
+        with self.database() as db:
+            return db.execute("DELETE FROM reminders").rowcount
+
     def take_due(self, now=None):
         if not self.path.exists():
             return []
@@ -178,6 +206,24 @@ class ReminderTurn:
             if len(pending) > len(lines):
                 lines.append(f"See Reminders for all {len(pending)} pending items.")
             return "\n".join(lines)
+        if lower in {"cancel last reminder", "cancel my last reminder", "delete last reminder", "delete my last reminder"}:
+            removed = reminders.cancel_last()
+            if removed is None:
+                return "You have no pending timers or reminders to cancel."
+            return f"Cancelled reminder: {removed.label}."
+        if match := re.fullmatch(
+            r"(?:cancel|delete|remove) (?:my |the )?reminders?(?: about| for| titled)? (.+)",
+            command.rstrip(".!? "),
+            re.IGNORECASE,
+        ):
+            query = match[1].strip()
+            if query.casefold() not in {"all", "everything"}:
+                removed = reminders.cancel_matching(query)
+                if not removed:
+                    return f"I couldn't find any pending reminder matching “{query}”."
+                if len(removed) == 1:
+                    return f"Cancelled reminder: {removed[0].label}."
+                return f"Cancelled {len(removed)} matching reminders."
         if timer := SET_TIMER.fullmatch(command):
             draft = ReminderDraft("timer", when=timer[1] or "")
         elif reminder := REMIND.fullmatch(command):

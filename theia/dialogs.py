@@ -1,7 +1,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPlainTextEdit, QPushButton, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
 from theia.errors import AssistantError
@@ -10,10 +10,10 @@ from theia.reminders import format_due
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, preferences, parent, *, interruption=False):
+    def __init__(self, preferences, parent, *, interruption=False, ollama_enabled=False):
         super().__init__(parent)
         self.setWindowTitle("Theia settings")
-        self.setMinimumWidth(360)
+        self.setMinimumWidth(380)
         layout = QVBoxLayout(self)
         form = QFormLayout()
         layout.addLayout(form)
@@ -44,7 +44,26 @@ class SettingsDialog(QDialog):
             row.addWidget(combo, 1)
             row.addWidget(reset)
             form.addRow(label, row)
+        for name, caption in (
+            ("speak_by_default", "Speak replies on launch"),
+            ("hands_free_startup", "Start hands-free listening on launch"),
+        ):
+            toggle = QCheckBox(caption)
+            toggle.setChecked(bool(preferences.get(name)))
+            toggle.setProperty("preference", name)
+            toggle.toggled.connect(self.toggle_value)
+            layout.addWidget(toggle)
         layout.addWidget(self.error)
+        if ollama_enabled:
+            persona_status = (
+                "Custom AI persona: theia:latest active"
+                if preferences.get("ollama_persona") == "theia"
+                else "Custom AI persona: using base model"
+            )
+            layout.addWidget(QLabel(persona_status))
+            build_btn = QPushButton("Build Theia AI persona (Ollama)")
+            build_btn.clicked.connect(self.build_model)
+            layout.addWidget(build_btn)
         audio = QLabel("Spoken interruption is on for this session." if interruption else "Spoken interruption is off.")
         layout.addWidget(audio)
         check = QPushButton("Run interruption sound check")
@@ -62,9 +81,17 @@ class SettingsDialog(QDialog):
         self.audio_action = "check"
         self.accept()
 
+    def build_model(self):
+        self.audio_action = "build_model"
+        self.accept()
+
     def disable_interruption(self):
         self.audio_action = "disable"
         self.accept()
+
+    def toggle_value(self, checked):
+        field = self.sender()
+        self.save(field.property("preference"), bool(checked))
 
     def change_value(self, index):
         field = self.sender()
@@ -81,8 +108,9 @@ class SettingsDialog(QDialog):
             self.error.setText(str(error))
         else:
             self.error.clear()
-        field = self.fields[name]
-        field.setCurrentIndex(field.findData(self.preferences.get(name)))
+        if name in self.fields:
+            field = self.fields[name]
+            field.setCurrentIndex(field.findData(self.preferences.get(name)))
 
 
 class RemindersDialog(QDialog):
